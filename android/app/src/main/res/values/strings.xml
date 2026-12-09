@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Web application OAuth Client ID from Google Cloud project siribot-515907.
+      Required by Android Credential Manager (GetSignInWithGoogleOption / Google Sign-In 7.x).
+      Do NOT put the Android client ID or Client Secret here.
+    -->
+    <string name="default_web_client_id">459000628275-q4tlmilk5vpsto2k12hrclju5fvpc08l.apps.googleusercontent.com</string>
+    <string name="accessibility_service_description">Allows SiriBot (Jarvis) to read visible text on your screen and tap or scroll items when you ask.</string>
+</resources>

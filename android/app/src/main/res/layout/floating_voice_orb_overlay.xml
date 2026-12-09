@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/overlay_root_container"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="@android:color/transparent"
+    android:gravity="center_horizontal"
+    android:paddingStart="4dp"
+    android:paddingEnd="4dp"
+    android:paddingTop="0dp"
+    android:paddingBottom="4dp">
+
+    <!-- Top section: Animated Voice Orb centered with compact close button at top-end -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+
+        <!-- Animated Voice Orb container (centered) -->
+        <FrameLayout
+            android:id="@+id/overlay_orb_container"
+            android:layout_width="82dp"
+            android:layout_height="82dp"
+            android:layout_gravity="center">
+
+            <ImageView
+                android:id="@+id/overlay_voice_orb_image"
+                android:layout_width="74dp"
+                android:layout_height="74dp"
+                android:layout_gravity="center"
+                android:scaleType="fitCenter"
+                android:contentDescription="Animated Voice Orb" />
+        </FrameLayout>
+
+        <!-- Compact Close Button (neatly placed at top-end) -->
+        <ImageView
+            android:id="@+id/overlay_btn_close"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="2dp"
+            android:layout_marginEnd="10dp"
+            android:src="@android:drawable/ic_menu_close_clear_cancel"
+            android:background="@drawable/bg_close_btn"
+            android:contentDescription="Close"
+            android:padding="3.5dp"
+            android:tint="#E9D5FF" />
+    </FrameLayout>
+
+    <!-- Compact live transcription and complete assistant response bubble -->
+    <TextView
+        android:id="@+id/overlay_transcript_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minWidth="110dp"
+        android:maxWidth="280dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginTop="4dp"
+        android:background="@drawable/bg_transcript_pill"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:gravity="center"
+        android:text="Listening for your command..."
+        android:textColor="#FFFFFF"
+        android:textSize="12.5sp"
+        android:maxLines="10"
+        android:ellipsize="none"
+        android:lineSpacingExtra="2dp"
+        android:shadowColor="#D9000000"
+        android:shadowDx="0"
+        android:shadowDy="1"
+        android:shadowRadius="4" />
+
+</LinearLayout>

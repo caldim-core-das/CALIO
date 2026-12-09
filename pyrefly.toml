@@ -1,0 +1,8 @@
+search-path = ["backend"]
+python-interpreter-path = ".venv/Scripts/python.exe"
+site-package-path = [".venv/Lib/site-packages", "C:/Users/CDSHIT/AppData/Local/Programs/Python/Python314/Lib/site-packages"]
+
+[errors]
+missing-import = "ignore"
+
+
