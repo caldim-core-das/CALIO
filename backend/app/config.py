@@ -26,6 +26,16 @@ class Settings:
     JWT_ISSUER: str = os.getenv("JWT_ISSUER", "").strip()
     JWT_AUDIENCE: str = os.getenv("JWT_AUDIENCE", "").strip()
     REQUIRE_AUTH: bool = os.getenv("REQUIRE_AUTH", "false").strip().lower() in ("true", "1", "yes")
+    EMAIL_OTP_PEPPER: str = os.getenv("EMAIL_OTP_PEPPER", "calio_dev_otp_pepper_change_in_production").strip()
+
+    # Email / SMTP Delivery Configuration
+    CALIO_EMAIL_MODE: str = os.getenv("CALIO_EMAIL_MODE", "dev_file").strip().lower()
+    SMTP_HOST: str = os.getenv("SMTP_HOST", "").strip()
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USERNAME: str = os.getenv("SMTP_USERNAME", "").strip()
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "").strip()
+    SMTP_FROM_EMAIL: str = os.getenv("SMTP_FROM_EMAIL", "").strip()
+    SMTP_USE_TLS: bool = os.getenv("SMTP_USE_TLS", "true").strip().lower() in ("true", "1", "yes")
 
     # CORS & Rate Limiting
     CORS_ORIGINS: str = os.getenv(

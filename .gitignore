@@ -89,6 +89,11 @@ key.properties
 # Local backend runtime database
 backend/data/
 backend/app/data/
+backend/data/dev_mail/
 *.db
 *.db-wal
 *.db-shm
+
+# Admin web dependencies and static build output
+admin-web/node_modules/
+admin-web/dist/

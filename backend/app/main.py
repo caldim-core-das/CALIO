@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
-from .routers import asr, auth, live, reasoning
+from .routers import admin, asr, auth, live, reasoning
 from .services.assemblyai_token_service import token_service
 from .services.gemini_live_token_service import live_token_service
 from .services.groq_service import groq_service
@@ -61,11 +61,12 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID"],
 )
 
 app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(asr.router)
 app.include_router(live.router)
 app.include_router(reasoning.router)

@@ -45,6 +45,40 @@ class AuthException implements Exception {
   String toString() => message;
 }
 
+class EmailVerificationRequiredException extends AuthException {
+  final String emailMasked;
+
+  const EmailVerificationRequiredException(
+    super.message, {
+    required this.emailMasked,
+  }) : super(statusCode: 403);
+}
+
+class VerificationChallenge {
+  final bool verificationRequired;
+  final String emailMasked;
+  final int expiresIn;
+  final int cooldownSeconds;
+  final String message;
+
+  const VerificationChallenge({
+    required this.verificationRequired,
+    required this.emailMasked,
+    required this.expiresIn,
+    required this.cooldownSeconds,
+    required this.message,
+  });
+
+  factory VerificationChallenge.fromJson(Map<String, dynamic> json) =>
+      VerificationChallenge(
+        verificationRequired: json['verification_required'] as bool? ?? true,
+        emailMasked: json['email_masked'] as String? ?? '',
+        expiresIn: (json['expires_in'] as num?)?.toInt() ?? 600,
+        cooldownSeconds: (json['cooldown_seconds'] as num?)?.toInt() ?? 60,
+        message: json['message'] as String? ?? '',
+      );
+}
+
 /// Manages mandatory user registration, login, session restoration, refresh
 /// rotation, and logout using Android Keystore-backed [SecureTokenVaultStorage].
 class AuthService extends ChangeNotifier {
@@ -156,7 +190,7 @@ class AuthService extends ChangeNotifier {
     return refreshed != null && refreshed.isNotEmpty;
   }
 
-  Future<AuthUser> register({
+  Future<VerificationChallenge> register({
     required String name,
     required String email,
     required String password,
@@ -169,7 +203,33 @@ class AuthService extends ChangeNotifier {
         'password': password,
       },
     );
+    return VerificationChallenge.fromJson(data);
+  }
+
+  Future<AuthUser> verifyEmail({
+    required String email,
+    required String otp,
+  }) async {
+    final Map<String, dynamic> data = await _postJson(
+      '/api/v1/auth/verify-email',
+      body: <String, dynamic>{
+        'email': email.trim(),
+        'otp': otp.trim(),
+      },
+    );
     return _applySessionPayload(data);
+  }
+
+  Future<VerificationChallenge> resendVerification({
+    required String email,
+  }) async {
+    final Map<String, dynamic> data = await _postJson(
+      '/api/v1/auth/resend-verification',
+      body: <String, dynamic>{
+        'email': email.trim(),
+      },
+    );
+    return VerificationChallenge.fromJson(data);
   }
 
   Future<AuthUser> login({
@@ -382,6 +442,12 @@ class AuthService extends ChangeNotifier {
         }
 
         final String detail = _extractErrorMessage(decoded, res.statusCode);
+        if (res.statusCode == 403 && decoded['verification_required'] == true) {
+          throw EmailVerificationRequiredException(
+            detail,
+            emailMasked: decoded['email_masked'] as String? ?? '',
+          );
+        }
         throw AuthException(detail, statusCode: res.statusCode);
       } on AuthException {
         rethrow;

@@ -55,15 +55,41 @@ void main() {
           req.response.statusCode = 201;
           req.response.headers.contentType = ContentType.json;
           req.response.write(jsonEncode(<String, dynamic>{
-            'access_token': _fakeJwt(sub: 'acct_reg1', expiresIn: const Duration(minutes: 15)),
-            'refresh_token': 'refresh_token_1',
-            'expires_in': 900,
-            'user': <String, dynamic>{
-              'user_id': 'acct_reg1',
-              'name': body['name'],
-              'email': (body['email'] as String).toLowerCase(),
-              'role': 'user',
-            },
+            'verification_required': true,
+            'email_masked': 'r***i@example.com',
+            'expires_in': 600,
+            'cooldown_seconds': 60,
+            'message': 'Verification code sent.',
+          }));
+        } else if (req.uri.path == '/api/v1/auth/verify-email') {
+          if (body['otp'] != '123456') {
+            req.response.statusCode = 400;
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode({'detail': 'Invalid verification code.'}));
+          } else {
+            req.response.statusCode = 200;
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode(<String, dynamic>{
+              'access_token': _fakeJwt(sub: 'acct_reg1', expiresIn: const Duration(minutes: 15)),
+              'refresh_token': 'refresh_token_1',
+              'expires_in': 900,
+              'user': <String, dynamic>{
+                'user_id': 'acct_reg1',
+                'name': 'Verified User',
+                'email': (body['email'] as String).toLowerCase(),
+                'role': 'user',
+              },
+            }));
+          }
+        } else if (req.uri.path == '/api/v1/auth/resend-verification') {
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode(<String, dynamic>{
+            'verification_required': true,
+            'email_masked': 'r***i@example.com',
+            'expires_in': 600,
+            'cooldown_seconds': 60,
+            'message': 'Replacement code sent.',
           }));
         } else if (req.uri.path == '/api/v1/auth/login') {
           if (body['password'] == 'WrongPass') {
@@ -119,6 +145,29 @@ void main() {
 
     tearDown(() async {
       await server.close(force: true);
+    });
+
+    test('register leaves account unverified until verifyEmail succeeds', () async {
+      final AuthService auth = AuthService(
+        tokenVault: vault,
+        defaultBaseUrls: <String>[baseUrl],
+      );
+      final VerificationChallenge challenge = await auth.register(
+        name: 'Ravi',
+        email: 'ravi@example.com',
+        password: 'Password1234',
+      );
+      expect(challenge.verificationRequired, isTrue);
+      expect(auth.isAuthenticated, isFalse);
+      expect(await vault.getToken('calio_user_session'), isNull);
+
+      final AuthUser verified = await auth.verifyEmail(
+        email: 'ravi@example.com',
+        otp: '123456',
+      );
+      expect(verified.userId, 'acct_reg1');
+      expect(auth.isAuthenticated, isTrue);
+      expect(await vault.getToken('calio_user_session'), isNotNull);
     });
 
     test('login persists session and restores on fresh AuthService instance', () async {
@@ -234,17 +283,97 @@ void main() {
       expect(find.text('HOME_READY'), findsOneWidget);
     });
 
-    testWidgets('RegisterScreen validates confirm password and registers', (WidgetTester tester) async {
+    testWidgets('LoginScreen routes unverified account to EmailVerificationScreen', (WidgetTester tester) async {
       final AuthService auth = AuthService(
         tokenVault: vault,
         postJsonOverride: (String path, Map<String, dynamic> body, String? _) async {
+          if (path == '/api/v1/auth/login') {
+            throw const EmailVerificationRequiredException(
+              'Please verify your email address before signing in.',
+              emailMasked: 't***t@example.com',
+            );
+          }
+          if (path == '/api/v1/auth/resend-verification') {
+            return <String, dynamic>{
+              'verification_required': true,
+              'email_masked': 't***t@example.com',
+              'expires_in': 600,
+              'cooldown_seconds': 60,
+              'message': 'Code sent.',
+            };
+          }
+          return <String, dynamic>{
+            'access_token': _fakeJwt(sub: 'acct_login1', expiresIn: const Duration(minutes: 15)),
+            'refresh_token': 'refresh_login_1',
+            'expires_in': 900,
+            'user': <String, dynamic>{
+              'user_id': 'acct_login1',
+              'name': 'Test User',
+              'email': 'test@example.com',
+              'role': 'user',
+            },
+          };
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginScreen(
+            authService: auth,
+            homeBuilder: (_) => const Scaffold(body: Text('HOME_READY')),
+          ),
+        ),
+      );
+
+      await tester.enterText(find.byKey(const Key('login_email_field')), 'test@example.com');
+      await tester.enterText(find.byKey(const Key('login_password_field')), 'Password1234');
+      await tester.tap(find.byKey(const Key('login_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Check your inbox'), findsOneWidget);
+      expect(find.textContaining('t***t@example.com'), findsOneWidget);
+      expect(auth.isAuthenticated, isFalse);
+
+      await tester.enterText(find.byKey(const Key('otp_code_field')), '123456');
+      await tester.tap(find.byKey(const Key('verify_otp_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('HOME_READY'), findsOneWidget);
+      expect(auth.isAuthenticated, isTrue);
+    });
+
+    testWidgets('RegisterScreen validates confirm password, routes to OTP, handles errors and verifies', (WidgetTester tester) async {
+      final AuthService auth = AuthService(
+        tokenVault: vault,
+        postJsonOverride: (String path, Map<String, dynamic> body, String? _) async {
+          if (path == '/api/v1/auth/register') {
+            return <String, dynamic>{
+              'verification_required': true,
+              'email_masked': 'p***a@example.com',
+              'expires_in': 600,
+              'cooldown_seconds': 2,
+              'message': 'Code sent.',
+            };
+          }
+          if (path == '/api/v1/auth/resend-verification') {
+            return <String, dynamic>{
+              'verification_required': true,
+              'email_masked': 'p***a@example.com',
+              'expires_in': 600,
+              'cooldown_seconds': 60,
+              'message': 'Code resent.',
+            };
+          }
+          if (body['otp'] != '654321') {
+            throw const AuthException('Invalid verification code.', statusCode: 400);
+          }
           return <String, dynamic>{
             'access_token': _fakeJwt(sub: 'acct_reg1', expiresIn: const Duration(minutes: 15)),
             'refresh_token': 'refresh_reg_1',
             'expires_in': 900,
             'user': <String, dynamic>{
               'user_id': 'acct_reg1',
-              'name': body['name'],
+              'name': 'Priya',
               'email': body['email'],
               'role': 'user',
             },
@@ -271,8 +400,32 @@ void main() {
 
       await tester.enterText(find.byKey(const Key('register_confirm_password_field')), 'Password1234');
       await tester.tap(find.byKey(const Key('register_submit_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Check your inbox'), findsOneWidget);
+      expect(find.textContaining('p***a@example.com'), findsOneWidget);
+      expect(find.text('REGISTERED_HOME'), findsNothing);
+      expect(auth.isAuthenticated, isFalse);
+
+      // Invalid OTP shows error
+      await tester.enterText(find.byKey(const Key('otp_code_field')), '000000');
+      await tester.tap(find.byKey(const Key('verify_otp_button')));
+      await tester.pump();
+      expect(find.text('Invalid verification code.'), findsOneWidget);
+
+      // Wait for 2s cooldown and test resend
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.byKey(const Key('resend_otp_button')));
+      await tester.pump();
+      expect(find.textContaining('A new 6-digit verification code has been sent.'), findsOneWidget);
+
+      // Valid OTP verifies and navigates home
+      await tester.enterText(find.byKey(const Key('otp_code_field')), '654321');
+      await tester.tap(find.byKey(const Key('verify_otp_button')));
       await tester.pumpAndSettle();
       expect(find.text('REGISTERED_HOME'), findsOneWidget);
+      expect(auth.isAuthenticated, isTrue);
     });
   });
 }

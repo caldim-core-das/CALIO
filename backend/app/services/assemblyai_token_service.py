@@ -1,12 +1,15 @@
 # pyrefly: ignore-errors
 import logging
 import ssl
+import time
+import uuid
 from typing import Dict, Any, Optional
 import httpx  # type: ignore
 from fastapi import HTTPException, status  # type: ignore
 
 
 from ..config import settings
+from .analytics_store import analytics_store
 
 logger = logging.getLogger("siribot.asr")
 
@@ -37,7 +40,7 @@ class AssemblyAiTokenService:
         )
 
     async def create_temporary_token(
-        self, expires_in_seconds: Optional[int] = None
+        self, expires_in_seconds: Optional[int] = None, user_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """Requests a temporary WebSocket streaming token from AssemblyAI v3."""
         if not settings.is_api_key_configured():
@@ -59,21 +62,51 @@ class AssemblyAiTokenService:
 
         should_close_client = self._client is None
         client = await self._get_client()
+        started_mono = time.monotonic()
 
         try:
             logger.info("[ASR Token] Requesting temporary token from AssemblyAI v3 (expires_in=%ds)", duration)
             response = await client.get(url, headers=headers)
+            duration_ms = int((time.monotonic() - started_mono) * 1000)
 
             if response.status_code == 200:
                 data = response.json()
                 token = data.get("token")
                 if not token:
+                    analytics_store.record_api_usage(
+                        provider="assemblyai",
+                        model="universal-3-6-pro",
+                        user_id=user_id,
+                        request_category="asr_token",
+                        duration_ms=duration_ms,
+                        success=False,
+                        http_status=200,
+                        error_category="missing_token",
+                    )
                     logger.error("[ASR Token] AssemblyAI response missing 'token' attribute.")
                     raise HTTPException(
                         status_code=status.HTTP_502_BAD_GATEWAY,
                         detail="Upstream response from AssemblyAI did not contain a valid session token.",
                     )
 
+                analytics_store.record_api_usage(
+                    provider="assemblyai",
+                    model="universal-3-6-pro",
+                    user_id=user_id,
+                    request_category="asr_token",
+                    duration_ms=duration_ms,
+                    success=True,
+                    http_status=200,
+                    audio_seconds=float(duration),
+                )
+                analytics_store.record_voice_session(
+                    session_id=f"asr_{uuid.uuid4().hex[:12]}",
+                    provider="assemblyai",
+                    model="universal-3-6-pro",
+                    user_id=user_id,
+                    connected_ok=True,
+                    asr_used=True,
+                )
                 logger.info("[ASR Token] Successfully obtained temporary token (length: %d chars)", len(token))
                 return {
                     "token": token,
@@ -83,7 +116,20 @@ class AssemblyAiTokenService:
                     "speech_model": "universal-3-6-pro",
                 }
 
-            elif response.status_code == 401:
+            analytics_store.record_api_usage(
+                provider="assemblyai",
+                model="universal-3-6-pro",
+                user_id=user_id,
+                request_category="asr_token",
+                duration_ms=duration_ms,
+                success=False,
+                http_status=response.status_code,
+                is_429=(response.status_code == 429),
+                is_403=(response.status_code == 403),
+                error_category="rate_limit" if response.status_code in (402, 429) else "http_error",
+            )
+
+            if response.status_code == 401:
                 logger.error("[ASR Token] Upstream returned 401 Unauthorized.")
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,

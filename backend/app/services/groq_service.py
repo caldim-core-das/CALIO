@@ -9,6 +9,7 @@ from fastapi import HTTPException, status
 
 from ..config import settings
 from ..models.tool_schemas import get_standard_tools
+from .analytics_store import analytics_store
 from .time_service import time_service
 from .web_search_service import web_search_service
 
@@ -258,6 +259,7 @@ class GroqService:
 
                 payload["model"] = cur_model
                 logger.info("[GroqService] Querying Groq LLM model '%s' (prompt_len=%d)", cur_model, len(prompt))
+                attempt_start = time.monotonic()
                 try:
                     response = await client.post(
                         settings.GROQ_API_URL,
@@ -267,16 +269,50 @@ class GroqService:
                     )
                 except httpx.TimeoutException:
                     saw_timeout = True
+                    analytics_store.record_api_usage(
+                        provider="groq",
+                        model=cur_model,
+                        request_category="llm_reasoning",
+                        duration_ms=int((time.monotonic() - attempt_start) * 1000),
+                        success=False,
+                        is_timeout=True,
+                        error_category="timeout",
+                    )
                     logger.warning("[GroqService] Request timed out on model '%s'. Trying next model...", cur_model)
                     continue
 
+                attempt_ms = int((time.monotonic() - attempt_start) * 1000)
                 if response.status_code == 200:
                     used_model = cur_model
                     model = used_model
+                    try:
+                        usage = response.json().get("usage") or {}
+                    except Exception:
+                        usage = {}
+                    analytics_store.record_api_usage(
+                        provider="groq",
+                        model=cur_model,
+                        request_category="llm_reasoning",
+                        duration_ms=attempt_ms,
+                        success=True,
+                        http_status=200,
+                        input_tokens=usage.get("prompt_tokens"),
+                        output_tokens=usage.get("completion_tokens"),
+                    )
                     break
                 elif response.status_code in (429, 503) or (
                     response.status_code == 400 and "tool_use_failed" in response.text
                 ):
+                    analytics_store.record_api_usage(
+                        provider="groq",
+                        model=cur_model,
+                        request_category="llm_reasoning",
+                        duration_ms=attempt_ms,
+                        success=False,
+                        http_status=response.status_code,
+                        is_429=(response.status_code == 429),
+                        error_category="rate_limit" if response.status_code == 429 else "failover_error",
+                    )
                     logger.warning(
                         "[GroqService] Model '%s' returned HTTP %d. Falling over to next model immediately...",
                         cur_model,
@@ -284,6 +320,15 @@ class GroqService:
                     )
                     continue
                 else:
+                    analytics_store.record_api_usage(
+                        provider="groq",
+                        model=cur_model,
+                        request_category="llm_reasoning",
+                        duration_ms=attempt_ms,
+                        success=False,
+                        http_status=response.status_code,
+                        error_category="http_error",
+                    )
                     break
 
             if response is None:

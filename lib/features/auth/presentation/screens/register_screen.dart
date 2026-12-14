@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/services/auth_service.dart';
 import '../../../../core/theme/app_theme.dart';
-import '../../../listening/presentation/screens/listening_screen.dart';
+import 'email_verification_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   final AuthService? authService;
@@ -49,17 +49,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     setState(() => _isSubmitting = true);
     try {
-      await _auth.register(
+      final String email = _emailController.text.trim();
+      final VerificationChallenge challenge = await _auth.register(
         name: _nameController.text.trim(),
-        email: _emailController.text.trim(),
+        email: email,
         password: _passwordController.text,
       );
       if (!mounted) return;
-      Navigator.of(context).pushAndRemoveUntil(
+      Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: widget.homeBuilder ?? (_) => const ListeningScreen(),
+          builder: (_) => EmailVerificationScreen(
+            email: email,
+            emailMasked: challenge.emailMasked,
+            initialCooldownSeconds: challenge.cooldownSeconds,
+            authService: _auth,
+            homeBuilder: widget.homeBuilder,
+          ),
         ),
-        (Route<dynamic> route) => false,
       );
     } on AuthException catch (e) {
       if (!mounted) return;

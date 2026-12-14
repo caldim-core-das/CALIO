@@ -2,6 +2,7 @@ import logging
 import uuid
 from typing import Optional
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr, Field
 
 from ..auth import (
@@ -13,9 +14,18 @@ from ..auth import (
     user_auth_rate_limiter,
     verify_jwt_token,
 )
+from ..services.analytics_store import analytics_store
+from ..services.email_service import EmailDeliveryError, email_service
 from ..services.user_auth_store import (
     DEFAULT_REFRESH_TTL_SECONDS,
+    OTP_RESEND_COOLDOWN_SECONDS,
+    OTP_TTL_SECONDS,
     DuplicateEmailError,
+    OtpExpiredError,
+    OtpInvalidError,
+    OtpMaxAttemptsError,
+    ResendCooldownError,
+    ResendLimitError,
     UserRecord,
     normalize_email,
     user_auth_store,
@@ -74,6 +84,37 @@ class AuthSessionResponse(BaseModel):
     user: UserProfileResponse
 
 
+class VerifyEmailRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(..., min_length=6, max_length=6)
+
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+
+class VerificationChallengeResponse(BaseModel):
+    verification_required: bool = True
+    email_masked: str
+    expires_in: int = OTP_TTL_SECONDS
+    cooldown_seconds: int = OTP_RESEND_COOLDOWN_SECONDS
+    message: str
+
+
+def _mask_email(email: str) -> str:
+    clean = normalize_email(email)
+    if "@" not in clean:
+        return "***"
+    local, domain = clean.split("@", 1)
+    if len(local) <= 1:
+        masked_local = "*"
+    elif len(local) == 2:
+        masked_local = f"{local[0]}*"
+    else:
+        masked_local = f"{local[0]}{'*' * min(4, len(local) - 2)}{local[-1]}"
+    return f"{masked_local}@{domain}"
+
+
 def _build_auth_session_response(
     user: UserRecord,
     session_id: str,
@@ -100,9 +141,9 @@ def _build_auth_session_response(
     )
 
 
-@router.post("/register", response_model=AuthSessionResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=VerificationChallengeResponse, status_code=status.HTTP_201_CREATED)
 async def register_user(payload: RegisterRequest, request: Request):
-    """Registers a persistent CALIO user account and starts an authenticated session."""
+    """Registers an unverified CALIO user account and dispatches a 6-digit email OTP."""
     client_ip = request.client.host if request.client else "unknown"
     clean_email = normalize_email(str(payload.email))
     user_auth_rate_limiter.check(f"register:ip:{client_ip}")
@@ -115,6 +156,11 @@ async def register_user(payload: RegisterRequest, request: Request):
             detail="Name cannot be empty.",
         )
 
+    generic_message = (
+        "If this email address requires verification, a 6-digit verification code has been sent."
+    )
+    masked = _mask_email(clean_email)
+
     try:
         user = user_auth_store.create_user(
             name=clean_name,
@@ -122,9 +168,43 @@ async def register_user(payload: RegisterRequest, request: Request):
             password=payload.password,
         )
     except DuplicateEmailError:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists.",
+        existing = user_auth_store.get_user_by_email(clean_email)
+        if existing is not None and existing.is_active and existing.email_verified_at is None:
+            try:
+                _, otp_code = user_auth_store.issue_email_otp(existing.id, enforce_cooldown=True)
+                await email_service.send_verification_otp(
+                    to_email=existing.email,
+                    recipient_name=existing.name,
+                    otp_code=otp_code,
+                    expires_minutes=OTP_TTL_SECONDS // 60,
+                )
+                analytics_store.record_audit_log(
+                    action="user.email_verification_sent",
+                    target_entity=existing.id,
+                    source_ip=client_ip,
+                    summary="Re-dispatched verification OTP for unverified registration",
+                    success=True,
+                )
+            except (ResendCooldownError, ResendLimitError):
+                pass
+            except EmailDeliveryError:
+                analytics_store.record_audit_log(
+                    action="user.email_verification_failed",
+                    target_entity=existing.id,
+                    source_ip=client_ip,
+                    summary="Verification email delivery failed on duplicate unverified registration",
+                    success=False,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Unable to send verification email right now. Please try again shortly.",
+                )
+        return VerificationChallengeResponse(
+            verification_required=True,
+            email_masked=masked,
+            expires_in=OTP_TTL_SECONDS,
+            cooldown_seconds=OTP_RESEND_COOLDOWN_SECONDS,
+            message=generic_message,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -132,14 +212,174 @@ async def register_user(payload: RegisterRequest, request: Request):
             detail=str(exc),
         )
 
+    _, otp_code = user_auth_store.issue_email_otp(user.id, enforce_cooldown=False)
+    try:
+        await email_service.send_verification_otp(
+            to_email=user.email,
+            recipient_name=user.name,
+            otp_code=otp_code,
+            expires_minutes=OTP_TTL_SECONDS // 60,
+        )
+    except EmailDeliveryError:
+        analytics_store.record_audit_log(
+            action="user.email_verification_failed",
+            target_entity=user.id,
+            source_ip=client_ip,
+            summary="Verification email delivery failed during registration",
+            success=False,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Account created, but verification email could not be sent. Please use resend verification.",
+        )
+
+    analytics_store.record_audit_log(
+        action="user.email_verification_sent",
+        target_entity=user.id,
+        source_ip=client_ip,
+        summary="Initial email verification OTP dispatched",
+        success=True,
+    )
+    logger.info("[Auth] Registered unverified user account %s", user.id)
+    return VerificationChallengeResponse(
+        verification_required=True,
+        email_masked=masked,
+        expires_in=OTP_TTL_SECONDS,
+        cooldown_seconds=OTP_RESEND_COOLDOWN_SECONDS,
+        message=generic_message,
+    )
+
+
+@router.post("/verify-email", response_model=AuthSessionResponse)
+async def verify_email_otp(payload: VerifyEmailRequest, request: Request):
+    """Verifies a 6-digit email OTP, marks the user verified, and issues auth tokens."""
+    client_ip = request.client.host if request.client else "unknown"
+    clean_email = normalize_email(str(payload.email))
+    user_auth_rate_limiter.check(f"verify:ip:{client_ip}")
+    user_auth_rate_limiter.check(f"verify:email:{clean_email}")
+
+    clean_otp = payload.otp.strip()
+    if len(clean_otp) != 6 or not clean_otp.isdigit():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Verification code must be a 6-digit number.",
+        )
+
+    try:
+        user = user_auth_store.verify_email_otp(clean_email, clean_otp)
+    except OtpExpiredError:
+        analytics_store.record_audit_log(
+            action="user.email_verification_failed",
+            target_entity=_mask_email(clean_email),
+            source_ip=client_ip,
+            summary="Email OTP verification failed: code expired",
+            success=False,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification code has expired. Please request a new code.",
+        )
+    except OtpMaxAttemptsError:
+        analytics_store.record_audit_log(
+            action="user.email_verification_failed",
+            target_entity=_mask_email(clean_email),
+            source_ip=client_ip,
+            summary="Email OTP verification failed: maximum attempts exceeded",
+            success=False,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many invalid verification attempts. Please request a new code.",
+        )
+    except OtpInvalidError:
+        analytics_store.record_audit_log(
+            action="user.email_verification_failed",
+            target_entity=_mask_email(clean_email),
+            source_ip=client_ip,
+            summary="Email OTP verification failed: invalid code",
+            success=False,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid verification code.",
+        )
+
     session_id, refresh_token, _ = user_auth_store.create_session(user_id=user.id)
-    logger.info("[Auth] Registered user account %s", user.id)
+    analytics_store.record_audit_log(
+        action="user.email_verified",
+        target_entity=user.id,
+        source_ip=client_ip,
+        summary="User email verified via 6-digit OTP",
+        success=True,
+    )
+    logger.info("[Auth] Verified email and started session for user %s", user.id)
     return _build_auth_session_response(user, session_id, refresh_token)
+
+
+@router.post("/resend-verification", response_model=VerificationChallengeResponse)
+async def resend_verification_otp(payload: ResendVerificationRequest, request: Request):
+    """Issues a replacement 6-digit email OTP with cooldown and hourly rate limiting."""
+    client_ip = request.client.host if request.client else "unknown"
+    clean_email = normalize_email(str(payload.email))
+    user_auth_rate_limiter.check(f"resend:ip:{client_ip}")
+    user_auth_rate_limiter.check(f"resend:email:{clean_email}")
+
+    user = user_auth_store.get_user_by_email(clean_email)
+    if user is not None and user.is_active and user.email_verified_at is None:
+        try:
+            _, otp_code = user_auth_store.issue_email_otp(user.id, enforce_cooldown=True)
+        except ResendCooldownError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+                headers={"Retry-After": str(getattr(exc, "retry_after", OTP_RESEND_COOLDOWN_SECONDS))},
+            )
+        except ResendLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+            )
+
+        try:
+            await email_service.send_verification_otp(
+                to_email=user.email,
+                recipient_name=user.name,
+                otp_code=otp_code,
+                expires_minutes=OTP_TTL_SECONDS // 60,
+            )
+        except EmailDeliveryError:
+            analytics_store.record_audit_log(
+                action="user.email_verification_failed",
+                target_entity=user.id,
+                source_ip=client_ip,
+                summary="Verification email delivery failed on resend",
+                success=False,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to send verification email right now. Please try again shortly.",
+            )
+
+        analytics_store.record_audit_log(
+            action="user.email_verification_sent",
+            target_entity=user.id,
+            source_ip=client_ip,
+            summary="Resent email verification OTP",
+            success=True,
+        )
+
+    return VerificationChallengeResponse(
+        verification_required=True,
+        email_masked=_mask_email(clean_email),
+        expires_in=OTP_TTL_SECONDS,
+        cooldown_seconds=OTP_RESEND_COOLDOWN_SECONDS,
+        message="If an unverified account exists for this email, a new 6-digit verification code has been sent.",
+    )
 
 
 @router.post("/login", response_model=AuthSessionResponse)
 async def login_user(payload: LoginRequest, request: Request):
-    """Authenticates a user with email + password and creates a revocable session."""
+    """Authenticates a verified user with email + password and creates a revocable session."""
     client_ip = request.client.host if request.client else "unknown"
     clean_email = normalize_email(str(payload.email))
     user_auth_rate_limiter.check(f"login:ip:{client_ip}")
@@ -151,6 +391,16 @@ async def login_user(payload: LoginRequest, request: Request):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if user.email_verified_at is None:
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={
+                "detail": "Please verify your email address before signing in.",
+                "verification_required": True,
+                "email_masked": _mask_email(user.email),
+            },
         )
 
     session_id, refresh_token, _ = user_auth_store.create_session(user_id=user.id)

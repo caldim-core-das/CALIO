@@ -49,7 +49,10 @@ async def create_live_token(
     """Mints a short-lived ephemeral token for direct Flutter-to-Gemini Live WebSocket connection."""
     client_host = request.client.host if request.client else "unknown"
     live_rate_limiter.check(f"{current_user.user_id}:{client_host}")
-    return await live_token_service.create_ephemeral_token(uses=uses)
+    return await live_token_service.create_ephemeral_token(
+        uses=uses,
+        user_id=current_user.user_id,
+    )
 
 
 class DateTimeToolRequest(BaseModel):

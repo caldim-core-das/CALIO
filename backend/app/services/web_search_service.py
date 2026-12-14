@@ -13,7 +13,9 @@ try:
 except ImportError:
     _SSL_CONTEXT = ssl.create_default_context()
 
+import time
 from ..config import settings
+from .analytics_store import analytics_store
 from .time_service import time_service
 
 logger = logging.getLogger("siribot.search")
@@ -226,7 +228,12 @@ class WebSearchService:
             "timestamp": ts,
         }
 
-    async def search(self, query: str, search_type: Optional[str] = None) -> Dict[str, Any]:
+    async def search(
+        self,
+        query: str,
+        search_type: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Performs a live structured web search based on user query intent."""
         trimmed = query.strip()
         if not trimmed:
@@ -240,6 +247,35 @@ class WebSearchService:
 
         client = await self._get_client()
         should_close = self._client is None
+        started_mono = time.monotonic()
+
+        def _record(res: Dict[str, Any]) -> Dict[str, Any]:
+            latency_ms = int((time.monotonic() - started_mono) * 1000)
+            used = str(res.get("grounding_provider") or "none")
+            ok = res.get("status") == "success"
+            primary = "open_meteo" if (search_type == "weather" or self._is_weather_query(trimmed) is not None) else "gemini_search"
+            analytics_store.record_search_event(
+                user_id=user_id,
+                search_type=search_type or "general",
+                primary_provider=primary,
+                fallback_provider=used if used != primary else None,
+                provider_used=used,
+                success=ok,
+                result_count=len(res.get("results") or []),
+                latency_ms=latency_ms,
+                error_category=None if ok else str(res.get("status") or "empty"),
+            )
+            analytics_store.record_api_usage(
+                provider=used if used != "none" else primary,
+                model="gemini-3.5-flash-lite" if used == "gemini_search" else None,
+                user_id=user_id,
+                request_category="web_search",
+                duration_ms=latency_ms,
+                success=ok,
+                search_count=1,
+                error_category=None if ok else str(res.get("status") or "empty"),
+            )
+            return res
 
         try:
             # 1. Weather Intent (Open-Meteo -> wttr.in specialist)
@@ -273,7 +309,7 @@ class WebSearchService:
                 gemini_res = await self._fetch_gemini_grounding(client, trimmed)
                 if gemini_res and gemini_res.get("results"):
                     self._log_search_diag(trimmed, search_type, gemini_res)
-                    return gemini_res
+                    return _record(gemini_res)
 
             # 3. Specialist News Queries (Google News RSS)
             is_news = search_type == "news" or self._is_news_query(trimmed)
@@ -295,18 +331,18 @@ class WebSearchService:
             bing_res = await self._fetch_bing_rss(client, trimmed)
             if bing_res and bing_res.get("results") and self._results_look_relevant(trimmed, bing_res["results"]):
                 self._log_search_diag(trimmed, search_type, bing_res)
-                return bing_res
+                return _record(bing_res)
 
             ddg_res = await self._fetch_duckduckgo_lite(client, trimmed)
             if ddg_res and ddg_res.get("results") and self._results_look_relevant(trimmed, ddg_res["results"]):
                 self._log_search_diag(trimmed, search_type, ddg_res)
-                return ddg_res
+                return _record(ddg_res)
 
             # 6. Specialist fallbacks: Wikipedia and relevance-validated Google News RSS
             factual_res = await self._fetch_factual(client, trimmed)
             if factual_res and factual_res.get("results") and self._results_look_relevant(trimmed, factual_res["results"]):
                 self._log_search_diag(trimmed, search_type, factual_res)
-                return factual_res
+                return _record(factual_res)
 
             if not is_news:
                 fallback_news = await self._fetch_news(client, trimmed)
@@ -316,7 +352,7 @@ class WebSearchService:
                     and self._results_look_relevant(trimmed, fallback_news["results"], is_news=True)
                 ):
                     self._log_search_diag(trimmed, search_type, fallback_news)
-                    return fallback_news
+                    return _record(fallback_news)
 
             empty_res = self._normalize_response(
                 trimmed,
@@ -326,7 +362,7 @@ class WebSearchService:
                 message=f"No real-time search results found for '{trimmed}'. Could not verify current information.",
             )
             self._log_search_diag(trimmed, search_type, empty_res)
-            return empty_res
+            return _record(empty_res)
 
         except Exception as exc:
             logger.error("[WebSearchService] Search failed for query '%s': %s", trimmed, exc)

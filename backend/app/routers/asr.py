@@ -46,7 +46,10 @@ async def create_token_post(
     """Generates a temporary session token for Flutter client to connect directly to AssemblyAI WebSocket."""
     client_host = request.client.host if request.client else "unknown"
     asr_rate_limiter.check(f"{current_user.user_id}:{client_host}")
-    return await token_service.create_temporary_token(expires_in_seconds=expires_in_seconds)
+    return await token_service.create_temporary_token(
+        expires_in_seconds=expires_in_seconds,
+        user_id=current_user.user_id,
+    )
 
 
 @router.get("/token", response_model=TokenResponse)
@@ -63,4 +66,7 @@ async def create_token_get(
     """GET variant for generating a temporary streaming session token."""
     client_host = request.client.host if request.client else "unknown"
     asr_rate_limiter.check(f"{current_user.user_id}:{client_host}")
-    return await token_service.create_temporary_token(expires_in_seconds=expires_in_seconds)
+    return await token_service.create_temporary_token(
+        expires_in_seconds=expires_in_seconds,
+        user_id=current_user.user_id,
+    )

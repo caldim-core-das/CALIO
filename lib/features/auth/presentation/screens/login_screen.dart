@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/services/auth_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../listening/presentation/screens/listening_screen.dart';
+import 'email_verification_screen.dart';
 import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -55,6 +56,20 @@ class _LoginScreenState extends State<LoginScreen> {
           builder: widget.homeBuilder ?? (_) => const ListeningScreen(),
         ),
         (Route<dynamic> route) => false,
+      );
+    } on EmailVerificationRequiredException catch (e) {
+      if (!mounted) return;
+      final String email = _emailController.text.trim();
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => EmailVerificationScreen(
+            email: email,
+            emailMasked: e.emailMasked,
+            initialCooldownSeconds: 0,
+            authService: _auth,
+            homeBuilder: widget.homeBuilder,
+          ),
+        ),
       );
     } on AuthException catch (e) {
       if (!mounted) return;
