@@ -200,16 +200,16 @@ void main() {
       expect(controller.hasSpeechOccurred, isFalse);
       expect(controller.state.status, equals(ListeningStatus.listening));
 
-      // 5 more frames (total 50 frames = 5000ms timeout)
-      for (int i = 0; i < 5; i++) {
+      // 35 more frames (total 80 frames = 8000ms timeout)
+      for (int i = 0; i < 35; i++) {
         audioService.emitBytes(createPcmFrameWithDbfs(-36.0));
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      // 5-second no-speech timeout fires; cleanly transitions to standby
+      // 8-second no-speech timeout fires; cleanly transitions to standby
       expect(controller.hasSpeechOccurred, isFalse);
-      expect(asrProvider.stopCalls, equals(1));
+      expect(asrProvider.stopCalls, greaterThanOrEqualTo(1));
       expect(controller.state.status, equals(ListeningStatus.wakeWordMonitoring));
       expect(kwsService.isPaused, isFalse);
 

@@ -32,7 +32,8 @@ def test_token_contains_system_prompt_language_hints_and_vad(monkeypatch):
     assert "I don't know" in LIVE_SYSTEM_INSTRUCTION  # present only inside the "never say" rule
     assert "SEARCH FIRST, NEVER REFUSE" in LIVE_SYSTEM_INSTRUCTION
     assert "hi-IN" in setup["input_audio_transcription"]["language_codes"]
-    assert "Caldim" in setup["input_audio_transcription"]["custom_vocabulary"]
+    assert "Hosur" in setup["input_audio_transcription"]["custom_vocabulary"]
+    assert "Caldim" not in setup["input_audio_transcription"]["custom_vocabulary"]
     assert "automatic_activity_detection" in setup["realtime_input_config"]
     # Function tools must still be present
     assert any(d["name"] == "web_search" for d in setup["tools"][0]["function_declarations"])

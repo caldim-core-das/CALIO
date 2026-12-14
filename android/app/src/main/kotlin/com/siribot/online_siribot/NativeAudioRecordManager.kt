@@ -147,6 +147,7 @@ object NativeAudioRecordManager {
                 val buffer = ByteArray(readBufferSize)
                 var chunkCount = 0
                 var totalBytes: Long = 0
+                var consecutiveZeroChunks = 0
                 var currentSource = audioSourceUsed
 
                 val fos = if (isDebuggable) {
@@ -201,6 +202,12 @@ object NativeAudioRecordManager {
                             )
                         }
 
+                        if (maxPeak == 0) {
+                            consecutiveZeroChunks++
+                        } else {
+                            consecutiveZeroChunks = 0
+                        }
+
                         if (eventSink != null && isRecording.get()) {
                             val chunkCopy = buffer.copyOf(bytesRead)
                             mainHandler.post {
@@ -210,6 +217,43 @@ object NativeAudioRecordManager {
                             }
                         } else if (chunkCount % 50 == 0) {
                             Log.w(TAG, "[NativeAudioRecordManager] eventSink is null; chunk #$chunkCount skipped")
+                        }
+
+                        // Recover if Android/OEM silently mutes the AudioRecord handle (100 consecutive all-zero chunks ~10s)
+                        if (consecutiveZeroChunks >= 100 && isRecording.get()) {
+                            consecutiveZeroChunks = 0
+                            Log.w(TAG, "[NativeAudioRecordManager] Detected 100 consecutive all-zero audio chunks; reinitializing AudioRecord...")
+                            releaseDspEffects()
+                            try {
+                                audioRecord?.stop()
+                            } catch (_: Exception) {}
+                            try {
+                                audioRecord?.release()
+                            } catch (_: Exception) {}
+                            audioRecord = null
+                            val (newRecord, newSource) = createAndInitAudioRecord(
+                                sampleRate,
+                                channelConfig,
+                                audioFormat,
+                                bufferSize,
+                                requestedSource
+                            )
+                            if (newRecord != null && newRecord.state == AudioRecord.STATE_INITIALIZED) {
+                                try {
+                                    newRecord.startRecording()
+                                    if (newRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                                        audioRecord = newRecord
+                                        attachDspEffects(newRecord.audioSessionId)
+                                        currentSource = newSource
+                                        Log.i(TAG, "[NativeAudioRecordManager] Reinitialized AudioRecord after zero-stream (source=$currentSource)")
+                                    } else {
+                                        newRecord.release()
+                                    }
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "[NativeAudioRecordManager] Failed restarting AudioRecord after zero-stream: ${e.message}")
+                                    try { newRecord.release() } catch (_: Exception) {}
+                                }
+                            }
                         }
                     } else if (bytesRead < 0) {
                         val errorName = when (bytesRead) {

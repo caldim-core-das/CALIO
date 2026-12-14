@@ -11,7 +11,7 @@ class ThemeController extends ChangeNotifier {
       MethodChannel('com.siribot.online_siribot/background_service');
   static const String _prefsKey = 'app_theme_mode';
 
-  ThemeMode _themeMode = ThemeMode.dark;
+  ThemeMode _themeMode = ThemeMode.light;
   ThemeMode get themeMode => _themeMode;
   bool get isDark => _themeMode == ThemeMode.dark;
 

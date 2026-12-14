@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -38,6 +40,14 @@ class SiriBotBackgroundService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private val wakeLockHandler = Handler(Looper.getMainLooper())
+    private val wakeLockRenewRunnable = object : Runnable {
+        override fun run() {
+            if (isRunning) {
+                acquireWakeLock()
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -176,19 +186,19 @@ class SiriBotBackgroundService : Service() {
 
     private fun acquireWakeLock() {
         try {
-            if (wakeLock?.isHeld == true) {
-                return
+            wakeLockHandler.removeCallbacks(wakeLockRenewRunnable)
+            if (wakeLock == null) {
+                val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = powerManager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "SiriBot:BackgroundListeningWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                }
             }
-            releaseWakeLock()
-            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = powerManager.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
-                "SiriBot:BackgroundListeningWakeLock"
-            ).apply {
-                setReferenceCounted(false)
-                acquire(60 * 60 * 1000L) // 1 hour max safeguard per session
-            }
-            Log.i(TAG, "[SiriBotBackgroundService] Partial WakeLock acquired")
+            wakeLock?.acquire(60 * 60 * 1000L) // Renewed every 45 min while service runs
+            wakeLockHandler.postDelayed(wakeLockRenewRunnable, 45 * 60 * 1000L)
+            Log.i(TAG, "[SiriBotBackgroundService] Partial WakeLock acquired/renewed")
         } catch (e: Exception) {
             Log.w(TAG, "[SiriBotBackgroundService] Failed to acquire WakeLock: ${e.message}")
         }
@@ -196,6 +206,7 @@ class SiriBotBackgroundService : Service() {
 
     private fun releaseWakeLock() {
         try {
+            wakeLockHandler.removeCallbacks(wakeLockRenewRunnable)
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
                 Log.i(TAG, "[SiriBotBackgroundService] Partial WakeLock released")

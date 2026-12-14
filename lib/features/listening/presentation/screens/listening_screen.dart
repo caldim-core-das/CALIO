@@ -187,8 +187,8 @@ class _ListeningScreenState extends State<ListeningScreen>
         return 'Waking up...';
       case ListeningStatus.connecting:
         return _controller.useGeminiLive
-            ? 'Connecting to Gemini Live...'
-            : 'Connecting to AssemblyAI...';
+            ? 'Connecting to CALIO...'
+            : 'Connecting to Voice...';
       case ListeningStatus.listening:
         return 'Listening for your command...';
       case ListeningStatus.thinking:
@@ -216,8 +216,8 @@ class _ListeningScreenState extends State<ListeningScreen>
           return 'Wake-word detection unavailable.';
         }
         return _controller.useGeminiLive
-            ? 'Gemini Live connection error.'
-            : 'ASR connection error.';
+            ? 'CALIO connection error.'
+            : 'Voice connection error.';
     }
   }
 
@@ -532,8 +532,8 @@ class _ListeningScreenState extends State<ListeningScreen>
                         SnackBar(
                           content: Text(
                             next
-                                ? 'Gemini Live PoC enabled (gemini-3.8-live)'
-                                : 'Switched back to Classic (AssemblyAI + Groq)',
+                                ? 'CALIO Live Voice enabled'
+                                : 'Switched to Classic Voice',
                           ),
                           duration: const Duration(seconds: 2),
                         ),
@@ -649,8 +649,8 @@ class _ListeningScreenState extends State<ListeningScreen>
                     value: 'toggle_gemini_live',
                     child: Text(
                       _controller.useGeminiLive
-                          ? 'Voice Engine: Gemini Live (On)'
-                          : 'Voice Engine: Gemini Live (Off)',
+                          ? 'Voice Engine: CALIO Live (On)'
+                          : 'Voice Engine: CALIO Live (Off)',
                     ),
                   ),
                 ],

@@ -20,7 +20,7 @@ LIVE_SYSTEM_INSTRUCTION = (
     "Malayalam, Marathi, Bengali, Gujarati, Punjabi and mixed speech such as Hinglish and Tanglish. Understand all of "
     "them, including heavy regional accents, retroflex sounds, fast speech and short commands. Always reply in the "
     "language and mix the user just used. Never switch to an unrelated language because of background noise. "
-    "Indian names and places (for example Erode, Hosur, Coimbatore, Caldim, Zoho) should be interpreted with the "
+    "Indian names and places (for example Erode, Hosur, Coimbatore, Zoho) should be interpreted with the "
     "most likely Indian meaning first.\n\n"
     "UNDERSTANDING: If audio is unclear, make your best guess from context and answer. Ask a short clarifying "
     "question only when two very different meanings are equally likely and a wrong guess would cause a wrong action "

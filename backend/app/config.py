@@ -58,7 +58,7 @@ class Settings:
     GEMINI_TRANSCRIPTION_LANGUAGES: str = os.getenv("GEMINI_TRANSCRIPTION_LANGUAGES", "en-IN,hi-IN,ta-IN").strip()
     # Words the recogniser should favour (names, brands, jargon). Comma separated.
     GEMINI_CUSTOM_VOCABULARY: str = os.getenv(
-        "GEMINI_CUSTOM_VOCABULARY", "Caldim,Jarvis,Mithra AI,Hosur,Erode,Tanglish,Hinglish"
+        "GEMINI_CUSTOM_VOCABULARY", "Hosur,Erode,Coimbatore,Tanglish,Hinglish"
     ).strip()
     # Voice activity detection tuning. Set GEMINI_TUNE_VAD=false to use Google defaults.
     GEMINI_TUNE_VAD: bool = os.getenv("GEMINI_TUNE_VAD", "true").strip().lower() in ("true", "1", "yes")

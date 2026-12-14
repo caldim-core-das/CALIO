@@ -59,6 +59,8 @@ class SherpaOnnxWakeWordService implements WakeWordService {
   bool _isPaused = false;
   final String? _customModelDir;
   int _processedFrameCount = 0;
+  int _consecutiveQuietFrames = 0;
+  static const int _quietResetIntervalFrames = 600;
   WakePhraseConfig _activeWakePhrase;
   final WakePhraseStorage? _wakePhraseStorage;
 
@@ -586,14 +588,23 @@ class SherpaOnnxWakeWordService implements WakeWordService {
         _log('[WakeWordService WARNING] Frame #$_processedFrameCount clipping detected: $clippedCount / $sampleCount samples clipped at gain ${softwareGain.toStringAsFixed(1)}x');
       }
 
-      // 7. Handle keyword match
+      // 7. Handle keyword match or periodic quiet-state reset to prevent long-running drift
       if (detectedKeyword.isNotEmpty) {
+        _consecutiveQuietFrames = 0;
         _log('[WakeWordService] *** KEYWORD DETECTED: $detectedKeyword *** '
             'Keyword="$detectedKeyword", Frame=#$_processedFrameCount, DecodeSteps=$decodeSteps');
         _spotter!.reset(_stream!);
         if (!_wakeWordController.isClosed) {
           _wakeWordController.add(detectedKeyword);
         }
+      } else if (rms < 0.008) {
+        _consecutiveQuietFrames++;
+        if (_consecutiveQuietFrames >= _quietResetIntervalFrames) {
+          _consecutiveQuietFrames = 0;
+          _spotter!.reset(_stream!);
+        }
+      } else {
+        _consecutiveQuietFrames = 0;
       }
     } catch (e, stack) {
       _log('[WakeWordService ERROR] processAudio error: $e\n$stack');

@@ -21,9 +21,8 @@ class DeviceAuthService {
             httpClient ?? (HttpClient()..connectionTimeout = const Duration(seconds: 4)),
         _defaultBaseUrls = defaultBaseUrls ??
             const <String>[
-              'http://127.0.0.1:8000',
-              'http://192.168.1.138:8000',
-              'http://10.26.145.59:8000',
+              if (kDebugMode) 'http://127.0.0.1:8000',
+              'http://144.24.6.169',
             ];
 
   factory DeviceAuthService({
@@ -90,8 +89,8 @@ class DeviceAuthService {
         !_isJwtExpired(existing.accessToken);
 
     if (hasValidExisting && !forceRefresh) {
-      final bool expiringSoon = existing.expiresAt != null &&
-          existing.expiresAt!.difference(DateTime.now()) <
+      final bool expiringSoon =
+          existing.expiresAt.difference(DateTime.now()) <
               const Duration(hours: 24);
       if (!expiringSoon) {
         _cachedInMemoryToken = existing.accessToken.trim();

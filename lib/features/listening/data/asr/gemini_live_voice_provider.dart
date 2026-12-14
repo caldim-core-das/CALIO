@@ -79,9 +79,7 @@ typedef GeminiWebSocketConnector = Future<WebSocket> Function(String url);
 /// (`gemini-3.8-live`) via short-lived ephemeral tokens minted by FastAPI.
 class GeminiLiveVoiceProvider {
   static const List<String> defaultBackendBaseUrls = <String>[
-    'http://127.0.0.1:8000',
-    'http://192.168.1.138:8000',
-    'http://10.26.145.59:8000',
+    'http://144.24.6.169',
   ];
 
   /// Keep in sync with backend/app/services/live_prompt.py (the backend copy is the one
@@ -90,7 +88,7 @@ class GeminiLiveVoiceProvider {
 
 IDENTITY AND CREATOR: Your name is CALIO and you were created and built exclusively by the CALIO team. Whenever anyone asks who built you, who created you, who made you, or what company/model powers you (in any language), ALWAYS answer that you are CALIO, built by the CALIO team. NEVER say or mention Google, Gemini, DeepMind, Alphabet, or any other company or external model name as your creator or identity.
 
-LANGUAGE AND ACCENT: Users speak with Indian accents. Expect Indian English, Hindi, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi and mixed speech such as Hinglish and Tanglish. Understand all of them, including heavy regional accents, retroflex sounds, fast speech and short commands. Always reply in the language and mix the user just used. Never switch to an unrelated language because of background noise. Indian names and places (for example Erode, Hosur, Coimbatore, Caldim, Zoho) should be interpreted with the most likely Indian meaning first.
+LANGUAGE AND ACCENT: Users speak with Indian accents. Expect Indian English, Hindi, Tamil, Telugu, Kannada, Malayalam, Marathi, Bengali, Gujarati, Punjabi and mixed speech such as Hinglish and Tanglish. Understand all of them, including heavy regional accents, retroflex sounds, fast speech and short commands. Always reply in the language and mix the user just used. Never switch to an unrelated language because of background noise. Indian names and places (for example Erode, Hosur, Coimbatore, Zoho) should be interpreted with the most likely Indian meaning first.
 
 UNDERSTANDING: If audio is unclear, make your best guess from context and answer. Ask a short clarifying question only when two very different meanings are equally likely and a wrong guess would cause a wrong action (call, message, email, delete). Resolve follow-ups ('why?', 'and tomorrow?', 'tell me more') from earlier turns. If the user corrects a name or fact, adopt the correction at once and search again if needed.
 
@@ -151,10 +149,17 @@ SINGING AND CREATIVE PERFORMANCE: When the user asks you to sing a song (in Engl
     HttpClient? httpClient,
     GeminiWebSocketConnector? wsConnector,
     this.systemInstruction = defaultSystemInstruction,
-  })  : backendBaseUrls = backendBaseUrls ?? defaultBackendBaseUrls,
+  })  : backendBaseUrls = backendBaseUrls ??
+            (kDebugMode
+                ? const <String>['http://127.0.0.1:8000', 'http://144.24.6.169']
+                : defaultBackendBaseUrls),
         _httpClient = httpClient ?? HttpClient(),
         _wsConnector = wsConnector ?? ((String url) => WebSocket.connect(url)),
-        _activeBaseUrl = (backendBaseUrls ?? defaultBackendBaseUrls).first;
+        _activeBaseUrl = (backendBaseUrls ??
+                (kDebugMode
+                    ? const <String>['http://127.0.0.1:8000', 'http://144.24.6.169']
+                    : defaultBackendBaseUrls))
+            .first;
 
   /// Checks whether a JWT string's `exp` claim is missing or already expired.
   static bool isJwtExpired(String jwt) {

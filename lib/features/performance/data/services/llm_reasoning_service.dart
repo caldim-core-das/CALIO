@@ -157,7 +157,10 @@ class BackendLlmReasoningService implements LlmReasoningService {
   })  : backendBaseUrls = backendBaseUrls ??
             (backendBaseUrl != null
                 ? <String>[backendBaseUrl]
-                : <String>['http://127.0.0.1:8000', 'http://192.168.1.138:8000', 'http://10.26.145.59:8000']),
+                : const <String>[
+                    if (kDebugMode) 'http://127.0.0.1:8000',
+                    'http://144.24.6.169',
+                  ]),
         _activeBaseUrl = backendBaseUrl ?? _defaultBackendUrl(),
         _httpClient = httpClient ?? (HttpClient()..connectionTimeout = const Duration(seconds: 3));
 
@@ -191,7 +194,7 @@ class BackendLlmReasoningService implements LlmReasoningService {
   String get backendBaseUrl => _activeBaseUrl;
 
   static String _defaultBackendUrl() {
-    return 'http://127.0.0.1:8000';
+    return kDebugMode ? 'http://127.0.0.1:8000' : 'http://144.24.6.169';
   }
 
   Future<HttpClientResponse> _postWithFailover(

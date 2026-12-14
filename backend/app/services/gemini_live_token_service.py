@@ -47,7 +47,7 @@ class GeminiLiveTokenService:
         if settings.GEMINI_TUNE_VAD:
             cfg["realtime_input_config"] = {
                 "automatic_activity_detection": {
-                    "start_of_speech_sensitivity": "START_SENSITIVITY_HIGH",
+                    "start_of_speech_sensitivity": "START_SENSITIVITY_LOW",
                     "end_of_speech_sensitivity": "END_SENSITIVITY_LOW",
                     "prefix_padding_ms": settings.GEMINI_VAD_PREFIX_PADDING_MS,
                     "silence_duration_ms": settings.GEMINI_VAD_SILENCE_MS,

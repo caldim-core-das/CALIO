@@ -53,7 +53,8 @@ android {
 
     buildTypes {
         debug {
-            manifestPlaceholders["appName"] = "CALIO"
+            applicationIdSuffix = ".dev"
+            manifestPlaceholders["appName"] = "CALIO Dev"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
         }
         release {

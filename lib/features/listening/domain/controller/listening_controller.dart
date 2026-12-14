@@ -238,7 +238,7 @@ class ListeningController extends ChangeNotifier {
       _geminiLiveProvider.sendContextUpdate(text, turnComplete: true);
       return ActionExecutionResult(
         status: ActionExecutionStatus.success,
-        message: 'Sent to Gemini Live.',
+        message: 'Sent to CALIO.',
         speechResponse: '',
       );
     }
@@ -308,9 +308,11 @@ class ListeningController extends ChangeNotifier {
   // Near-field gate & barge-in protection for Gemini Live
   int _geminiGateHangoverFrames = 0;
   int _geminiBargeInFrames = 0;
-  static const int _geminiGateHangoverMaxFrames = 10;
-  static const int _geminiBargeInRequiredFrames = 2;
+  static const int _geminiGateHangoverMaxFrames = 5;
+  static const int _geminiBargeInRequiredFrames = 3;
   Uint8List? _geminiSilenceFrame;
+  DateTime? _geminiPostSpeakGuardUntil;
+  Timer? _geminiToolWatchdogTimer;
 
   // Turn Debounce, Continuation & Utterance Deduplication State
   Timer? _turnDebounceTimer;
@@ -1307,7 +1309,7 @@ class ListeningController extends ChangeNotifier {
     _geminiToolRoundsThisTurn = 0;
     _emit(_state.copyWith(
       status: ListeningStatus.connecting,
-      interimTranscript: 'Connecting to Gemini Live (gemini-3.8-live)...',
+      interimTranscript: 'Connecting to CALIO...',
       finalTranscript: '',
       clearError: true,
       clearActionResult: true,
@@ -1404,6 +1406,9 @@ class ListeningController extends ChangeNotifier {
           _lastGeminiOutputTranscript = '';
           _lastGeminiSourceSummary = '';
           _awaitingGeminiToolResponse = false;
+          _geminiPostSpeakGuardUntil = null;
+          _geminiToolWatchdogTimer?.cancel();
+          _geminiToolWatchdogTimer = null;
           final bool keepConfirm = _pendingGeminiConfirmation != null &&
               !_pendingGeminiConfirmation!.isExpired;
           _emit(_state.copyWith(
@@ -1425,6 +1430,9 @@ class ListeningController extends ChangeNotifier {
           break;
         case GeminiLiveEventType.audioOutput:
           _cancelInactivitySleepTimer();
+          _geminiToolWatchdogTimer?.cancel();
+          _geminiToolWatchdogTimer = null;
+          _geminiPostSpeakGuardUntil = null;
           final Uint8List? pcm = event.audioBytes;
           if (pcm != null && pcm.isNotEmpty) {
             unawaited(_liveAudioPlayer?.writePcm(pcm));
@@ -1519,6 +1527,9 @@ class ListeningController extends ChangeNotifier {
           _awaitingGeminiToolResponse = false;
           _geminiSearchCalledThisTurn = false;
           _autoSearchInFlightThisTurn = false;
+          _geminiPostSpeakGuardUntil = null;
+          _geminiToolWatchdogTimer?.cancel();
+          _geminiToolWatchdogTimer = null;
           unawaited(_liveAudioPlayer?.stopAndFlush());
           final bool keepAwaitingConfirm =
               _pendingGeminiConfirmation != null &&
@@ -1556,10 +1567,17 @@ class ListeningController extends ChangeNotifier {
             break;
           }
 
+          final bool wasSpeaking = _state.status == ListeningStatus.speaking;
           _geminiToolRoundsThisTurn = 0;
           _awaitingGeminiToolResponse = false;
           _geminiSearchCalledThisTurn = false;
           _autoSearchInFlightThisTurn = false;
+          _geminiToolWatchdogTimer?.cancel();
+          _geminiToolWatchdogTimer = null;
+          if (wasSpeaking) {
+            _geminiPostSpeakGuardUntil =
+                DateTime.now().add(const Duration(milliseconds: 550));
+          }
           if (completedUser.isNotEmpty || completedAssistant.isNotEmpty) {
             debugPrint(
               '[ListeningController][DIAG] Turn complete | user="$completedUser" | assistant="$completedAssistant"',
@@ -1608,8 +1626,11 @@ class ListeningController extends ChangeNotifier {
           break;
         case GeminiLiveEventType.error:
           _cancelInactivitySleepTimer();
+          _geminiToolWatchdogTimer?.cancel();
+          _geminiToolWatchdogTimer = null;
+          _geminiPostSpeakGuardUntil = null;
           unawaited(_liveAudioPlayer?.stopAndFlush());
-          _handleFailure(event.text ?? 'Gemini Live error');
+          _handleFailure(event.text ?? 'CALIO error');
           break;
       }
     });
@@ -1627,7 +1648,7 @@ class ListeningController extends ChangeNotifier {
         await _startAsrSession();
         return;
       }
-      _handleFailure('Gemini Live connection failed: $e');
+      _handleFailure('CALIO connection failed: $e');
     }
   }
 
@@ -1674,6 +1695,7 @@ class ListeningController extends ChangeNotifier {
     final CapabilityRegistry? registry =
         _performanceCoordinator?.toolOrchestrator?.capabilityRegistry;
     final List<Map<String, dynamic>> responses = <Map<String, dynamic>>[];
+    bool placedPhoneCall = false;
 
     for (final GeminiLiveToolCall call in calls) {
       if (call.id.isNotEmpty && _inFlightGeminiToolCallIds.contains(call.id)) {
@@ -1828,6 +1850,9 @@ class ListeningController extends ChangeNotifier {
         );
         if (result['success'] == true) {
           _recentGeminiToolExecutions[dedupKey] = (at: DateTime.now(), result: result);
+          if (toolDef.name == 'place_phone_call') {
+            placedPhoneCall = true;
+          }
         }
 
         // Sync memory changes with backend & active Gemini Live session context
@@ -1944,6 +1969,25 @@ class ListeningController extends ChangeNotifier {
 
     if (!_controllerDisposed && live.isActive) {
       live.sendToolResponses(responses);
+      _geminiToolWatchdogTimer?.cancel();
+      _geminiToolWatchdogTimer = Timer(const Duration(seconds: 6), () {
+        if (_controllerDisposed || !_awaitingGeminiToolResponse) return;
+        debugPrint(
+          '[ListeningController] Gemini tool response watchdog cleared stuck awaiting state.',
+        );
+        _awaitingGeminiToolResponse = false;
+        _startOrResetInactivitySleepTimer();
+      });
+    } else {
+      _awaitingGeminiToolResponse = false;
+    }
+
+    if (placedPhoneCall && !_controllerDisposed) {
+      debugPrint(
+        '[ListeningController] Phone call placed; immediately deactivating session and returning to wake-word standby.',
+      );
+      _isSessionActive = false;
+      await _terminateSession(restoreStandby: true);
     }
   }
 
@@ -2151,9 +2195,11 @@ class ListeningController extends ChangeNotifier {
   /// and stricter barge-in requirements while Jarvis is speaking.
   Uint8List _filterGeminiLiveAudioChunk(AudioChunk chunk) {
     final bool isSpeaking = _state.status == ListeningStatus.speaking;
-    if (isSpeaking) {
+    final bool inPostSpeakGuard = _geminiPostSpeakGuardUntil != null &&
+        DateTime.now().isBefore(_geminiPostSpeakGuardUntil!);
+    if (isSpeaking || inPostSpeakGuard) {
       final double bargeInThreshold =
-          (_estimatedNoiseFloor + 12.0).clamp(-34.0, -20.0);
+          (_estimatedNoiseFloor + 13.0).clamp(-32.0, -18.0);
       if (chunk.dbfs >= bargeInThreshold) {
         _geminiBargeInFrames++;
         if (_geminiBargeInFrames >= _geminiBargeInRequiredFrames) {
@@ -2168,7 +2214,7 @@ class ListeningController extends ChangeNotifier {
 
     _geminiBargeInFrames = 0;
     final double nearFieldThreshold =
-        (_estimatedNoiseFloor + 6.0).clamp(-48.0, -26.0);
+        (_estimatedNoiseFloor + 9.0).clamp(-40.0, -22.0);
     if (chunk.dbfs >= nearFieldThreshold) {
       _geminiGateHangoverFrames = _geminiGateHangoverMaxFrames;
       if (!_awaitingGeminiToolResponse &&
@@ -2941,6 +2987,24 @@ class ListeningController extends ChangeNotifier {
           return true;
         }
 
+        final bool isPhoneCallPlaced = result.isSuccess &&
+            (result.platformResult?['phoneNumber'] != null ||
+                result.platformResult?['phone_number'] != null ||
+                result.message.toLowerCase().startsWith('calling '));
+        if (isPhoneCallPlaced) {
+          final String callSummary = (result.speechResponse ?? result.message).trim();
+          await _conversationService?.updateLatestAction(
+            actionStatus: result.status.name,
+            actionSummary: callSummary,
+          );
+          debugPrint(
+            '[ListeningController] Phone call placed in Classic mode; immediately deactivating session to wake-word standby.',
+          );
+          _isSessionActive = false;
+          await _terminateSession(restoreStandby: true);
+          return true;
+        }
+
         _turnCount++;
 
         final String cleanResponse = (result.speechResponse ?? result.message)
@@ -3026,6 +3090,9 @@ class ListeningController extends ChangeNotifier {
       _lastGeminiSourceSummary = '';
       _awaitingGeminiToolResponse = false;
       _geminiToolRoundsThisTurn = 0;
+      _geminiPostSpeakGuardUntil = null;
+      _geminiToolWatchdogTimer?.cancel();
+      _geminiToolWatchdogTimer = null;
       _recentGeminiToolExecutions.clear();
       await _liveEventSub?.cancel();
       _liveEventSub = null;
@@ -3190,6 +3257,8 @@ class ListeningController extends ChangeNotifier {
     _wakeWordCooldownTimer?.cancel();
     _wakeWordCooldownTimer = null;
     _cancelInactivitySleepTimer();
+    _geminiToolWatchdogTimer?.cancel();
+    _geminiToolWatchdogTimer = null;
     _onsetRingBuffer.clear();
 
     _floatingOverlayService?.hideOverlay();

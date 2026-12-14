@@ -69,14 +69,16 @@ class AssemblyAiStreamingAsrProvider implements AsrProvider {
   })  : backendBaseUrls = backendBaseUrls ??
             (backendBaseUrl != null
                 ? <String>[backendBaseUrl]
-                : <String>['http://127.0.0.1:8000', 'http://192.168.1.138:8000', 'http://10.26.145.59:8000']),
+                : const <String>[
+                    if (kDebugMode) 'http://127.0.0.1:8000',
+                    'http://144.24.6.169',
+                  ]),
         _activeBaseUrl = backendBaseUrl ?? _defaultBackendUrl(),
         _httpClient = httpClient ?? (HttpClient()..connectionTimeout = const Duration(seconds: 5)),
         _wsConnector = webSocketConnector ?? _defaultWsConnector;
 
   static String _defaultBackendUrl() {
-    // 127.0.0.1 works via ADB reverse tcp:8000 tcp:8000 on physical Android
-    return 'http://127.0.0.1:8000';
+    return kDebugMode ? 'http://127.0.0.1:8000' : 'http://144.24.6.169';
   }
 
   static Future<WebSocket> _defaultWsConnector(String url) async {
@@ -444,7 +446,7 @@ class AssemblyAiStreamingAsrProvider implements AsrProvider {
 
     if (lastError is SocketException) {
       throw AsrNetworkFailure(
-        'Cannot reach SiriBot Online backend at $_activeBaseUrl (${lastError.message}, ${lastError.osError}). Ensure backend server is running and "adb reverse tcp:8000 tcp:8000" is active.',
+        'Cannot reach CALIO backend at $_activeBaseUrl (${lastError.message}, ${lastError.osError}). Please check your internet connection and try again.',
         lastError,
         'AssemblyAI',
       );
