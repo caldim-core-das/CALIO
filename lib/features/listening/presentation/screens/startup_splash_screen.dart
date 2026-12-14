@@ -3,7 +3,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../../core/services/auth_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../auth/presentation/screens/login_screen.dart';
 import 'listening_screen.dart';
 
 /// Elegant 2-second startup splash screen shown only when the app launches.
@@ -31,6 +33,8 @@ class _StartupSplashScreenState extends State<StartupSplashScreen>
   late final Animation<double> _logoOpacity;
   late final Animation<double> _logoScale;
   Timer? _navigationTimer;
+  Future<bool>? _restoreFuture;
+  bool? _restoredAuthenticated;
   bool _navigated = false;
 
   @override
@@ -60,6 +64,17 @@ class _StartupSplashScreenState extends State<StartupSplashScreen>
       ),
     );
 
+    if (widget.nextScreen == null) {
+      if (AuthService.instance.isAuthenticated) {
+        _restoredAuthenticated = true;
+      } else {
+        _restoreFuture = AuthService.instance.restoreSession().then((bool v) {
+          _restoredAuthenticated = v;
+          return v;
+        });
+      }
+    }
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _introController.forward();
@@ -69,17 +84,41 @@ class _StartupSplashScreenState extends State<StartupSplashScreen>
 
   void _goToMain() {
     if (!mounted || _navigated) return;
-    _navigated = true;
     if (widget.popOnComplete) {
+      _navigated = true;
       Navigator.of(context).pop();
       return;
     }
+
+    if (widget.nextScreen != null) {
+      _pushReplacementTarget(widget.nextScreen!);
+      return;
+    }
+
+    if (_restoredAuthenticated != null) {
+      _pushReplacementTarget(
+        _restoredAuthenticated! ? const ListeningScreen() : const LoginScreen(),
+      );
+      return;
+    }
+
+    (_restoreFuture ?? AuthService.instance.restoreSession()).then((bool ok) {
+      if (!mounted || _navigated) return;
+      _pushReplacementTarget(
+        ok ? const ListeningScreen() : const LoginScreen(),
+      );
+    });
+  }
+
+  void _pushReplacementTarget(Widget target) {
+    if (!mounted || _navigated) return;
+    _navigated = true;
     Navigator.of(context).pushReplacement(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 350),
         pageBuilder: (BuildContext context, Animation<double> anim,
                 Animation<double> secondaryAnim) =>
-            widget.nextScreen ?? const ListeningScreen(),
+            target,
         transitionsBuilder: (BuildContext context, Animation<double> anim,
             Animation<double> secondaryAnim, Widget child) {
           return FadeTransition(opacity: anim, child: child);

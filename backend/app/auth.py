@@ -70,6 +70,8 @@ reason_rate_limiter = SlidingWindowRateLimiter(
 class AuthenticatedUser(BaseModel):
     user_id: str
     email: Optional[str] = None
+    name: Optional[str] = None
+    session_id: Optional[str] = None
     role: str = "authenticated"
     claims: Dict[str, Any] = {}
 
@@ -112,6 +114,35 @@ def create_device_jwt(device_id: str, expires_in: int = 30 * 24 * 3600) -> str:
     payload = {
         "sub": device_id,
         "role": "device",
+        "iat": now,
+        "exp": now + expires_in,
+        "iss": settings.JWT_ISSUER or "siribot-auth",
+        "aud": settings.JWT_AUDIENCE or "siribot-api",
+    }
+    header_b64 = _base64url_encode(json.dumps(header).encode("utf-8"))
+    payload_b64 = _base64url_encode(json.dumps(payload).encode("utf-8"))
+    signing_input = f"{header_b64}.{payload_b64}".encode("utf-8")
+    signature = hmac.new(settings.JWT_SECRET.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    sig_b64 = _base64url_encode(signature)
+    return f"{header_b64}.{payload_b64}.{sig_b64}"
+
+
+def create_user_jwt(
+    user_id: str,
+    email: str,
+    name: str,
+    session_id: str,
+    expires_in: int = 900,
+) -> str:
+    """Issues a short-lived HMAC-SHA256 access JWT bound to a registered user and session."""
+    header = {"alg": "HS256", "typ": "JWT"}
+    now = int(time.time())
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "name": name,
+        "sid": session_id,
+        "role": "user",
         "iat": now,
         "exp": now + expires_in,
         "iss": settings.JWT_ISSUER or "siribot-auth",
@@ -218,10 +249,24 @@ def verify_jwt_token(token: str) -> AuthenticatedUser:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    role = str(payload.get("role", "authenticated"))
+    session_id = payload.get("sid")
+    if role == "user":
+        from .services.user_auth_store import user_auth_store
+
+        if not session_id or not user_auth_store.is_session_active(str(session_id)):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has expired or been revoked.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     return AuthenticatedUser(
         user_id=str(user_id),
         email=payload.get("email"),
-        role=payload.get("role", "authenticated"),
+        name=payload.get("name"),
+        session_id=str(session_id) if session_id else None,
+        role=role,
         claims=payload,
     )
 
@@ -422,3 +467,4 @@ class TenantMemoryStore:
 
 tenant_memory_store = TenantMemoryStore()
 device_auth_rate_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=60)
+user_auth_rate_limiter = SlidingWindowRateLimiter(max_requests=15, window_seconds=60)

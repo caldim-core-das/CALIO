@@ -1,18 +1,30 @@
 import logging
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from typing import Optional
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, status
+from pydantic import BaseModel, EmailStr, Field
 
 from ..auth import (
     AuthenticatedUser,
     create_device_jwt,
+    create_user_jwt,
     device_auth_rate_limiter,
     get_current_user,
+    user_auth_rate_limiter,
+    verify_jwt_token,
+)
+from ..services.user_auth_store import (
+    DEFAULT_REFRESH_TTL_SECONDS,
+    DuplicateEmailError,
+    UserRecord,
+    normalize_email,
+    user_auth_store,
 )
 
 logger = logging.getLogger("siribot.auth.router")
 
 DEVICE_TOKEN_TTL_SECONDS = 30 * 24 * 3600
+ACCESS_TOKEN_TTL_SECONDS = 15 * 60
 
 router = APIRouter(
     prefix="/api/v1/auth",
@@ -25,6 +37,197 @@ class DeviceTokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int = DEVICE_TOKEN_TTL_SECONDS
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=16, max_length=512)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = Field(default=None, max_length=512)
+
+
+class UserProfileResponse(BaseModel):
+    user_id: str
+    name: str
+    email: str
+    role: str = "user"
+
+
+class AuthSessionResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int = ACCESS_TOKEN_TTL_SECONDS
+    refresh_expires_in: int = DEFAULT_REFRESH_TTL_SECONDS
+    user: UserProfileResponse
+
+
+def _build_auth_session_response(
+    user: UserRecord,
+    session_id: str,
+    refresh_token: str,
+) -> AuthSessionResponse:
+    access_token = create_user_jwt(
+        user_id=user.id,
+        email=user.email,
+        name=user.name,
+        session_id=session_id,
+        expires_in=ACCESS_TOKEN_TTL_SECONDS,
+    )
+    return AuthSessionResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=ACCESS_TOKEN_TTL_SECONDS,
+        refresh_expires_in=DEFAULT_REFRESH_TTL_SECONDS,
+        user=UserProfileResponse(
+            user_id=user.id,
+            name=user.name,
+            email=user.email,
+            role="user",
+        ),
+    )
+
+
+@router.post("/register", response_model=AuthSessionResponse, status_code=status.HTTP_201_CREATED)
+async def register_user(payload: RegisterRequest, request: Request):
+    """Registers a persistent CALIO user account and starts an authenticated session."""
+    client_ip = request.client.host if request.client else "unknown"
+    clean_email = normalize_email(str(payload.email))
+    user_auth_rate_limiter.check(f"register:ip:{client_ip}")
+    user_auth_rate_limiter.check(f"register:email:{clean_email}")
+
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Name cannot be empty.",
+        )
+
+    try:
+        user = user_auth_store.create_user(
+            name=clean_name,
+            email=clean_email,
+            password=payload.password,
+        )
+    except DuplicateEmailError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
+
+    session_id, refresh_token, _ = user_auth_store.create_session(user_id=user.id)
+    logger.info("[Auth] Registered user account %s", user.id)
+    return _build_auth_session_response(user, session_id, refresh_token)
+
+
+@router.post("/login", response_model=AuthSessionResponse)
+async def login_user(payload: LoginRequest, request: Request):
+    """Authenticates a user with email + password and creates a revocable session."""
+    client_ip = request.client.host if request.client else "unknown"
+    clean_email = normalize_email(str(payload.email))
+    user_auth_rate_limiter.check(f"login:ip:{client_ip}")
+    user_auth_rate_limiter.check(f"login:email:{clean_email}")
+
+    user = user_auth_store.authenticate_user(clean_email, payload.password)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    session_id, refresh_token, _ = user_auth_store.create_session(user_id=user.id)
+    logger.info("[Auth] User login succeeded for %s", user.id)
+    return _build_auth_session_response(user, session_id, refresh_token)
+
+
+@router.post("/refresh", response_model=AuthSessionResponse)
+async def refresh_user_session(payload: RefreshRequest, request: Request):
+    """Rotates a valid refresh token and issues a fresh short-lived access JWT."""
+    client_ip = request.client.host if request.client else "unknown"
+    user_auth_rate_limiter.check(f"refresh:ip:{client_ip}")
+
+    rotated = user_auth_store.rotate_session(payload.refresh_token)
+    if rotated is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh session is invalid, expired, or revoked.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return _build_auth_session_response(
+        rotated.user,
+        rotated.session_id,
+        rotated.refresh_token,
+    )
+
+
+@router.post("/logout")
+async def logout_user(
+    payload: Optional[LogoutRequest] = Body(default=None),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """Revokes the current user session via refresh_token and/or Bearer access token."""
+    revoked = False
+
+    if payload and payload.refresh_token:
+        revoked = user_auth_store.revoke_session(refresh_token=payload.refresh_token) or revoked
+
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:].strip()
+        try:
+            current = verify_jwt_token(token)
+            if current.session_id:
+                revoked = user_auth_store.revoke_session(session_id=current.session_id) or revoked
+        except HTTPException:
+            pass
+
+    return {"status": "logged_out", "revoked": revoked}
+
+
+@router.get("/me", response_model=UserProfileResponse)
+async def get_authenticated_me(
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Returns the currently authenticated user account profile."""
+    if current_user.role != "user":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account login is required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = user_auth_store.get_user_by_id(current_user.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account not found or inactive.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return UserProfileResponse(
+        user_id=user.id,
+        name=user.name,
+        email=user.email,
+        role="user",
+    )
 
 
 @router.post("/device", response_model=DeviceTokenResponse)

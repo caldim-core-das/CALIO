@@ -21,8 +21,7 @@ class DeviceAuthService {
             httpClient ?? (HttpClient()..connectionTimeout = const Duration(seconds: 4)),
         _defaultBaseUrls = defaultBaseUrls ??
             const <String>[
-              if (kDebugMode) 'http://127.0.0.1:8000',
-              'http://144.24.6.169',
+              if (kDebugMode) 'http://127.0.0.1:8000' else 'https://144.24.6.169',
             ];
 
   factory DeviceAuthService({

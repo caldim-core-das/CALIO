@@ -79,7 +79,7 @@ typedef GeminiWebSocketConnector = Future<WebSocket> Function(String url);
 /// (`gemini-3.8-live`) via short-lived ephemeral tokens minted by FastAPI.
 class GeminiLiveVoiceProvider {
   static const List<String> defaultBackendBaseUrls = <String>[
-    'http://144.24.6.169',
+    'https://144.24.6.169',
   ];
 
   /// Keep in sync with backend/app/services/live_prompt.py (the backend copy is the one
@@ -151,13 +151,13 @@ SINGING AND CREATIVE PERFORMANCE: When the user asks you to sing a song (in Engl
     this.systemInstruction = defaultSystemInstruction,
   })  : backendBaseUrls = backendBaseUrls ??
             (kDebugMode
-                ? const <String>['http://127.0.0.1:8000', 'http://144.24.6.169']
+                ? const <String>['http://127.0.0.1:8000']
                 : defaultBackendBaseUrls),
         _httpClient = httpClient ?? HttpClient(),
         _wsConnector = wsConnector ?? ((String url) => WebSocket.connect(url)),
         _activeBaseUrl = (backendBaseUrls ??
                 (kDebugMode
-                    ? const <String>['http://127.0.0.1:8000', 'http://144.24.6.169']
+                    ? const <String>['http://127.0.0.1:8000']
                     : defaultBackendBaseUrls))
             .first;
 

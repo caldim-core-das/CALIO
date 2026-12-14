@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import '../../../../core/services/device_auth_service.dart';
+import '../../../../core/services/auth_service.dart';
 import '../../../../core/services/tts_service.dart';
 import '../../../../core/utils/english_text_normalizer.dart';
 import '../../../../core/utils/performance_logger.dart';
@@ -67,7 +67,7 @@ class PerformanceCoordinator {
             BackendLlmReasoningService(
               tokenVault: SecureTokenVaultStorage(),
               authTokenProvider: () =>
-                  DeviceAuthService.instance.ensureDeviceToken(),
+                  AuthService.instance.getValidAccessToken(),
             );
 
     final PersistentMemoryService sharedMemory =

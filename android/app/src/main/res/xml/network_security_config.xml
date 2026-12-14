@@ -5,8 +5,4 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <!-- Temporary HTTP exception for internal Oracle Cloud testing backend; remove when HTTPS is enabled -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">144.24.6.169</domain>
-    </domain-config>
 </network-security-config>

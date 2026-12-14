@@ -88,3 +88,7 @@ key.properties
 
 # Local backend runtime database
 backend/data/
+backend/app/data/
+*.db
+*.db-wal
+*.db-shm

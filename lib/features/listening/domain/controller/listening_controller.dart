@@ -7,7 +7,7 @@ import '../../../../core/constants/audio_constants.dart';
 import '../../../../core/errors/failures.dart';
 import '../../../../core/services/floating_overlay_service.dart';
 import '../../../../core/services/conversation_service.dart';
-import '../../../../core/services/device_auth_service.dart';
+import '../../../../core/services/auth_service.dart';
 import '../../../../core/services/live_audio_player_service.dart';
 import '../../../../core/services/tts_service.dart';
 import '../../../../core/utils/english_text_normalizer.dart';
@@ -49,7 +49,7 @@ class ListeningController extends ChangeNotifier {
     final PerformanceCoordinator coordinator = PerformanceCoordinator();
     return _instance ??= ListeningController(
       asrProvider: AssemblyAiStreamingAsrProvider(
-        authTokenProvider: () => DeviceAuthService.instance.ensureDeviceToken(),
+        authTokenProvider: () => AuthService.instance.getValidAccessToken(),
       ),
       wakeWordService: SherpaOnnxWakeWordService(
         softwareGain: 1.15,
@@ -58,9 +58,9 @@ class ListeningController extends ChangeNotifier {
       floatingOverlayService: FloatingOverlayService(),
       geminiLiveProvider: GeminiLiveVoiceProvider(
         tokenVault: SecureTokenVaultStorage(),
-        authTokenProvider: () => DeviceAuthService.instance.ensureDeviceToken(),
+        authTokenProvider: () => AuthService.instance.getValidAccessToken(),
         onAuthRefresh: () =>
-            DeviceAuthService.instance.ensureDeviceToken(forceRefresh: true),
+            AuthService.instance.getValidAccessToken(forceRefresh: true),
       ),
       liveAudioPlayer: MethodChannelLiveAudioPlayerService(),
       useGeminiLive: true,

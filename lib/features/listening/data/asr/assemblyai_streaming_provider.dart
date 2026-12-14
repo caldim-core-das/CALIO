@@ -70,15 +70,14 @@ class AssemblyAiStreamingAsrProvider implements AsrProvider {
             (backendBaseUrl != null
                 ? <String>[backendBaseUrl]
                 : const <String>[
-                    if (kDebugMode) 'http://127.0.0.1:8000',
-                    'http://144.24.6.169',
+                    if (kDebugMode) 'http://127.0.0.1:8000' else 'https://144.24.6.169',
                   ]),
         _activeBaseUrl = backendBaseUrl ?? _defaultBackendUrl(),
         _httpClient = httpClient ?? (HttpClient()..connectionTimeout = const Duration(seconds: 5)),
         _wsConnector = webSocketConnector ?? _defaultWsConnector;
 
   static String _defaultBackendUrl() {
-    return kDebugMode ? 'http://127.0.0.1:8000' : 'http://144.24.6.169';
+    return kDebugMode ? 'http://127.0.0.1:8000' : 'https://144.24.6.169';
   }
 
   static Future<WebSocket> _defaultWsConnector(String url) async {

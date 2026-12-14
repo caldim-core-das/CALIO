@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/services/background_service_controller.dart';
+import '../../../../core/services/auth_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../auth/presentation/screens/login_screen.dart';
 import '../../../email/presentation/screens/connected_accounts_screen.dart';
 import 'conversation_history_screen.dart';
 import 'startup_splash_screen.dart';
@@ -539,10 +541,48 @@ class _ListeningScreenState extends State<ListeningScreen>
                         ),
                       );
                     }
+                  } else if (value == 'logout') {
+                    await AuthService.instance.logout();
+                    if (context.mounted) {
+                      Navigator.of(context).pushAndRemoveUntil(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const LoginScreen(),
+                        ),
+                        (Route<dynamic> route) => false,
+                      );
+                    }
                   }
                 },
                 itemBuilder: (BuildContext context) =>
                     <PopupMenuEntry<String>>[
+                  if (AuthService.instance.currentUser != null) ...[
+                    PopupMenuItem<String>(
+                      enabled: false,
+                      value: 'account_header',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            AuthService.instance.currentUser!.name,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: colorScheme.onSurface,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            AuthService.instance.currentUser!.email,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuDivider(),
+                  ],
                   const PopupMenuItem<String>(
                     value: 'conversation',
                     child: Text('Conversation'),
@@ -651,6 +691,27 @@ class _ListeningScreenState extends State<ListeningScreen>
                       _controller.useGeminiLive
                           ? 'Voice Engine: CALIO Live (On)'
                           : 'Voice Engine: CALIO Live (Off)',
+                    ),
+                  ),
+                  const PopupMenuDivider(),
+                  PopupMenuItem<String>(
+                    value: 'logout',
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.logout_rounded,
+                          size: 18,
+                          color: colorScheme.error,
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          'Logout',
+                          style: TextStyle(
+                            color: colorScheme.error,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],

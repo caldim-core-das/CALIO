@@ -1,16 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 
-import 'core/services/device_auth_service.dart';
+import 'core/services/auth_service.dart';
 import 'core/theme/app_theme.dart';
 import 'features/email/domain/services/email_authorization_manager.dart';
 import 'features/listening/presentation/screens/startup_splash_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // Restore persisted theme & Gmail connection state on startup without blocking first frame.
+  // Restore persisted theme, account session & Gmail connection state without blocking first frame.
   unawaited(ThemeController.instance.loadSavedTheme());
-  unawaited(DeviceAuthService.instance.ensureDeviceToken());
+  unawaited(AuthService.instance.restoreSession());
   unawaited(EmailAuthorizationManager().restoreConnectionState('default_user', 'gmail'));
   runApp(const SiriBotOnlineApp());
 }
