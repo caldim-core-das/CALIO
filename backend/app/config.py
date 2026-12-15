@@ -11,6 +11,7 @@ load_dotenv(dotenv_path=_env_path)
 logger = logging.getLogger("siribot.config")
 
 DEFAULT_DEV_JWT_SECRET = "siribot_dev_secret_change_in_production"
+DEFAULT_DEV_EMAIL_OTP_PEPPER = "calio_dev_otp_pepper_change_in_production"
 
 
 class Settings:
@@ -26,7 +27,8 @@ class Settings:
     JWT_ISSUER: str = os.getenv("JWT_ISSUER", "").strip()
     JWT_AUDIENCE: str = os.getenv("JWT_AUDIENCE", "").strip()
     REQUIRE_AUTH: bool = os.getenv("REQUIRE_AUTH", "false").strip().lower() in ("true", "1", "yes")
-    EMAIL_OTP_PEPPER: str = os.getenv("EMAIL_OTP_PEPPER", "calio_dev_otp_pepper_change_in_production").strip()
+    ALLOW_DEVICE_AUTH: bool = os.getenv("ALLOW_DEVICE_AUTH", "false").strip().lower() in ("true", "1", "yes")
+    EMAIL_OTP_PEPPER: str = os.getenv("EMAIL_OTP_PEPPER", DEFAULT_DEV_EMAIL_OTP_PEPPER).strip()
 
     # Email / SMTP Delivery Configuration
     CALIO_EMAIL_MODE: str = os.getenv("CALIO_EMAIL_MODE", "dev_file").strip().lower()
@@ -146,6 +148,18 @@ class Settings:
             if not self.JWT_SECRET or self.JWT_SECRET == DEFAULT_DEV_JWT_SECRET or len(self.JWT_SECRET) < 32:
                 raise RuntimeError(
                     "Unsafe configuration: JWT_SECRET must be set to a strong (>=32 char) secret in production."
+                )
+            if (
+                not self.EMAIL_OTP_PEPPER
+                or self.EMAIL_OTP_PEPPER == DEFAULT_DEV_EMAIL_OTP_PEPPER
+                or len(self.EMAIL_OTP_PEPPER) < 32
+            ):
+                raise RuntimeError(
+                    "Unsafe configuration: EMAIL_OTP_PEPPER must be set to a strong (>=32 char) secret in production."
+                )
+            if self.CALIO_EMAIL_MODE != "smtp":
+                raise RuntimeError(
+                    "Unsafe configuration: CALIO_EMAIL_MODE must be 'smtp' in production."
                 )
             if "*" in self.cors_origins_list:
                 raise RuntimeError("Unsafe configuration: Wildcard '*' CORS origin is forbidden in production.")

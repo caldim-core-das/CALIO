@@ -53,17 +53,6 @@
             android:stopWithTask="false"
             android:exported="false" />
 
-        <!-- Overlay Test BroadcastReceiver (internal only) -->
-        <receiver
-            android:name=".OverlayTestReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.siribot.online_siribot.SHOW_OVERLAY" />
-                <action android:name="com.siribot.online_siribot.UPDATE_OVERLAY" />
-                <action android:name="com.siribot.online_siribot.HIDE_OVERLAY" />
-            </intent-filter>
-        </receiver>
-
         <!-- Scheduled Reminder Notification Receiver (internal PendingIntent only) -->
         <receiver
             android:name=".ReminderNotificationReceiver"

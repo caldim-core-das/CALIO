@@ -14,6 +14,7 @@ from ..auth import (
     user_auth_rate_limiter,
     verify_jwt_token,
 )
+from ..config import settings
 from ..services.analytics_store import analytics_store
 from ..services.email_service import EmailDeliveryError, email_service
 from ..services.user_auth_store import (
@@ -483,6 +484,12 @@ async def get_authenticated_me(
 @router.post("/device", response_model=DeviceTokenResponse)
 async def register_device(request: Request):
     """Silently provisions an anonymous per-device ID and signed JWT token."""
+    if not settings.ALLOW_DEVICE_AUTH:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Device sign-in is disabled.",
+        )
+
     client_ip = request.client.host if request.client else "unknown"
     device_auth_rate_limiter.check(f"device_register:{client_ip}")
 
@@ -501,6 +508,12 @@ async def refresh_device_token(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Issues a fresh JWT for an already-authenticated device without changing its ID."""
+    if not settings.ALLOW_DEVICE_AUTH:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Device sign-in is disabled.",
+        )
+
     if current_user.user_id == "default_local_user":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -385,9 +385,28 @@ def test_user_data_isolation_in_memories(isolated_auth_env):
     assert get2.json()["memories"] == []
 
 
-def test_device_auth_backward_compatibility(isolated_auth_env):
+def test_device_auth_disabled_by_default_and_enabled_when_allowed(isolated_auth_env, monkeypatch):
+    from app.auth import create_device_jwt
+    from app.config import settings as app_settings
+
     client, _, _, _, _, _ = isolated_auth_env
 
+    # Default ALLOW_DEVICE_AUTH=false rejects both device endpoints with 403
+    monkeypatch.setattr(app_settings, "ALLOW_DEVICE_AUTH", False)
+    dev_disabled = client.post("/api/v1/auth/device")
+    assert dev_disabled.status_code == 403
+    assert dev_disabled.json()["detail"] == "Device sign-in is disabled."
+
+    dummy_device_jwt = create_device_jwt("user_testdevice1234", expires_in=300)
+    ref_disabled = client.post(
+        "/api/v1/auth/device/refresh",
+        headers={"Authorization": f"Bearer {dummy_device_jwt}"},
+    )
+    assert ref_disabled.status_code == 403
+    assert ref_disabled.json()["detail"] == "Device sign-in is disabled."
+
+    # When ALLOW_DEVICE_AUTH=true, both endpoints succeed
+    monkeypatch.setattr(app_settings, "ALLOW_DEVICE_AUTH", True)
     dev = client.post("/api/v1/auth/device")
     assert dev.status_code == 200
     dev_json = dev.json()
@@ -400,3 +419,34 @@ def test_device_auth_backward_compatibility(isolated_auth_env):
     )
     assert ref.status_code == 200
     assert ref.json()["device_id"] == dev_json["device_id"]
+
+
+def test_validate_startup_security_production_otp_and_smtp(monkeypatch):
+    from app.config import DEFAULT_DEV_EMAIL_OTP_PEPPER, Settings
+
+    s = Settings()
+    monkeypatch.setattr(s, "ENV", "production")
+    monkeypatch.setattr(s, "REQUIRE_AUTH", True)
+    monkeypatch.setattr(s, "JWT_SECRET", "a" * 32)
+    monkeypatch.setattr(s, "CORS_ORIGINS", "https://144.24.6.169")
+
+    # Rejects default pepper
+    monkeypatch.setattr(s, "EMAIL_OTP_PEPPER", DEFAULT_DEV_EMAIL_OTP_PEPPER)
+    monkeypatch.setattr(s, "CALIO_EMAIL_MODE", "smtp")
+    with pytest.raises(RuntimeError, match="EMAIL_OTP_PEPPER"):
+        s.validate_startup_security()
+
+    # Rejects short pepper
+    monkeypatch.setattr(s, "EMAIL_OTP_PEPPER", "short_pepper")
+    with pytest.raises(RuntimeError, match="EMAIL_OTP_PEPPER"):
+        s.validate_startup_security()
+
+    # Rejects non-smtp email mode
+    monkeypatch.setattr(s, "EMAIL_OTP_PEPPER", "b" * 32)
+    monkeypatch.setattr(s, "CALIO_EMAIL_MODE", "dev_file")
+    with pytest.raises(RuntimeError, match="CALIO_EMAIL_MODE"):
+        s.validate_startup_security()
+
+    # Passes when all production requirements are met
+    monkeypatch.setattr(s, "CALIO_EMAIL_MODE", "smtp")
+    s.validate_startup_security()

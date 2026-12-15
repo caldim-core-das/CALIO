@@ -1159,7 +1159,7 @@ class ListeningController extends ChangeNotifier {
     }
   }
 
-  Future<void> _startAsrSession() async {
+  Future<void> _startAsrSession({bool skipGeminiLiveOnce = false}) async {
     if (_controllerDisposed) return;
     if (_isStartingAsrSession) {
       debugPrint('[ListeningController] _startAsrSession() already in progress; skipping duplicate call.');
@@ -1174,7 +1174,7 @@ class ListeningController extends ChangeNotifier {
           return;
         }
       }
-      if (_useGeminiLive && _geminiLiveProvider != null) {
+      if (!skipGeminiLiveOnce && _useGeminiLive && _geminiLiveProvider != null) {
         await _startGeminiLiveSession();
         return;
       }
@@ -1639,13 +1639,12 @@ class ListeningController extends ChangeNotifier {
       await live.connect(systemInstructionOverride: systemPrompt);
     } catch (e) {
       if (_asrProvider != null && _performanceCoordinator != null && !_controllerDisposed) {
-        debugPrint('[ListeningController] Gemini Live connect failed ($e); falling back to Classic ASR + Groq.');
+        debugPrint('[ListeningController] Gemini Live connect failed ($e); falling back to Classic ASR + Groq for this turn.');
         unawaited(_liveAudioPlayer?.stopAndFlush());
         await _liveEventSub?.cancel();
         _liveEventSub = null;
-        _useGeminiLive = false;
         _isStartingAsrSession = false;
-        await _startAsrSession();
+        await _startAsrSession(skipGeminiLiveOnce: true);
         return;
       }
       _handleFailure('CALIO connection failed: $e');
