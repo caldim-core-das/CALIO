@@ -52,6 +52,18 @@ class ResendLimitError(Exception):
     """Raised when hourly resend quota is exceeded."""
 
 
+class AccountLinkRequiredError(Exception):
+    """Raised when an existing password account matches the Google email but is not yet linked."""
+
+
+class GoogleIdentityConflictError(Exception):
+    """Raised when a Google subject is already linked to a different CALIO user."""
+
+
+class AccountNotFoundError(Exception):
+    """Raised when Google sign-in is attempted for a non-existent account."""
+
+
 def hash_email_otp(user_id: str, otp_code: str) -> str:
     msg = f"{user_id}:{(otp_code or '').strip()}".encode("utf-8")
     return hmac.new(settings.EMAIL_OTP_PEPPER.encode("utf-8"), msg, hashlib.sha256).hexdigest()
@@ -77,6 +89,13 @@ class SessionRotationResult:
     user: UserRecord
     refresh_token: str
     expires_at: int
+
+
+@dataclass(frozen=True)
+class GoogleAuthOutcome:
+    user: UserRecord
+    is_new_user: bool
+    needs_otp: bool
 
 
 @dataclass(frozen=True)
@@ -250,6 +269,23 @@ class UserAuthStore:
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_admin_sess_exp ON admin_sessions(expires_at)"
                     )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS user_identities (
+                            id TEXT PRIMARY KEY,
+                            user_id TEXT NOT NULL,
+                            provider TEXT NOT NULL,
+                            provider_subject TEXT NOT NULL,
+                            provider_email TEXT NOT NULL,
+                            created_at INTEGER NOT NULL,
+                            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                            UNIQUE(provider, provider_subject)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id)"
+                    )
                     conn.execute("COMMIT")
                 except Exception:
                     conn.execute("ROLLBACK")
@@ -303,6 +339,278 @@ class UserAuthStore:
             is_active=True,
             created_at=now,
         )
+
+    def authenticate_with_google(
+        self,
+        *,
+        subject: str,
+        email: str,
+        name: str,
+        email_verified: bool,
+        hosted_domain: Optional[str] = None,
+        allow_create: bool = True,
+    ) -> GoogleAuthOutcome:
+        clean_sub = (subject or "").strip()
+        clean_email = normalize_email(email)
+        clean_name = (name or "").strip() or (clean_email.split("@", 1)[0] if "@" in clean_email else "CALIO User")
+        if not clean_sub or not clean_email or "@" not in clean_email or not email_verified:
+            raise ValueError("Verified Google email and subject are required.")
+
+        domain = clean_email.split("@", 1)[1]
+        clean_hd = (hosted_domain or "").strip().lower()
+        is_google_native = domain in ("gmail.com", "googlemail.com") or (
+            bool(clean_hd) and clean_hd == domain
+        )
+        now = int(time.time())
+
+        with self._lock:
+            with closing(self._connect()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    ident = conn.execute(
+                        """
+                        SELECT u.id, u.name, u.email, u.is_active, u.created_at, u.email_verified_at
+                        FROM user_identities i
+                        JOIN users u ON u.id = i.user_id
+                        WHERE i.provider = 'google' AND i.provider_subject = ?
+                        """,
+                        (clean_sub,),
+                    ).fetchone()
+                    if ident is not None:
+                        if not bool(ident["is_active"]):
+                            conn.execute("ROLLBACK")
+                            raise PermissionError("Account is deactivated.")
+                        conn.execute(
+                            "UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?",
+                            (now, now, ident["id"]),
+                        )
+                        conn.execute("COMMIT")
+                        user = UserRecord(
+                            id=ident["id"],
+                            name=ident["name"],
+                            email=ident["email"],
+                            is_active=True,
+                            created_at=int(ident["created_at"]),
+                            email_verified_at=(
+                                int(ident["email_verified_at"])
+                                if ident["email_verified_at"] is not None
+                                else None
+                            ),
+                        )
+                        return GoogleAuthOutcome(
+                            user=user,
+                            is_new_user=False,
+                            needs_otp=user.email_verified_at is None,
+                        )
+
+                    existing_email = conn.execute(
+                        "SELECT id, name, email, is_active, created_at, email_verified_at FROM users WHERE email = ?",
+                        (clean_email,),
+                    ).fetchone()
+                    if existing_email is not None:
+                        if not bool(existing_email["is_active"]):
+                            conn.execute("ROLLBACK")
+                            raise PermissionError("Account is deactivated.")
+                        existing_verified = (
+                            int(existing_email["email_verified_at"])
+                            if existing_email["email_verified_at"] is not None
+                            else None
+                        )
+                        if existing_verified is None or not is_google_native:
+                            conn.execute("ROLLBACK")
+                            raise AccountLinkRequiredError(
+                                "An account with this email already exists. Sign in with your password to link Google."
+                            )
+                        conn.execute(
+                            """
+                            INSERT INTO user_identities (
+                                id, user_id, provider, provider_subject, provider_email, created_at
+                            )
+                            VALUES (?, ?, 'google', ?, ?, ?)
+                            """,
+                            (
+                                f"ident_{uuid.uuid4().hex[:16]}",
+                                existing_email["id"],
+                                clean_sub,
+                                clean_email,
+                                now,
+                            ),
+                        )
+                        conn.execute(
+                            "UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?",
+                            (now, now, existing_email["id"]),
+                        )
+                        conn.execute("COMMIT")
+                        return GoogleAuthOutcome(
+                            user=UserRecord(
+                                id=existing_email["id"],
+                                name=existing_email["name"],
+                                email=existing_email["email"],
+                                is_active=True,
+                                created_at=int(existing_email["created_at"]),
+                                email_verified_at=existing_verified,
+                            ),
+                            is_new_user=False,
+                            needs_otp=False,
+                        )
+
+                    if not allow_create:
+                        conn.execute("ROLLBACK")
+                        raise AccountNotFoundError(
+                            "Your account does not exist. Please create an account first."
+                        )
+
+                    user_id = f"acct_{uuid.uuid4().hex[:16]}"
+                    ident_id = f"ident_{uuid.uuid4().hex[:16]}"
+                    # Non-loginable sentinel hash; password login always rejects it cleanly.
+                    sentinel_hash = f"!google_oauth_only:{secrets.token_hex(16)}"
+                    verified_at = now if is_google_native else None
+                    conn.execute(
+                        """
+                        INSERT INTO users (
+                            id, name, email, password_hash, is_active,
+                            created_at, updated_at, last_login_at, email_verified_at
+                        )
+                        VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
+                        """,
+                        (user_id, clean_name, clean_email, sentinel_hash, now, now, now, verified_at),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO user_identities (
+                            id, user_id, provider, provider_subject, provider_email, created_at
+                        )
+                        VALUES (?, ?, 'google', ?, ?, ?)
+                        """,
+                        (ident_id, user_id, clean_sub, clean_email, now),
+                    )
+                    conn.execute("COMMIT")
+                    return GoogleAuthOutcome(
+                        user=UserRecord(
+                            id=user_id,
+                            name=clean_name,
+                            email=clean_email,
+                            is_active=True,
+                            created_at=now,
+                            email_verified_at=verified_at,
+                        ),
+                        is_new_user=True,
+                        needs_otp=verified_at is None,
+                    )
+                except (AccountLinkRequiredError, AccountNotFoundError, PermissionError, ValueError):
+                    raise
+                except sqlite3.IntegrityError as exc:
+                    conn.execute("ROLLBACK")
+                    raise AccountLinkRequiredError(
+                        "An account with this email or Google identity already exists."
+                    ) from exc
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+    def link_google_identity(
+        self,
+        *,
+        user_id: str,
+        subject: str,
+        email: str,
+        email_verified: bool,
+    ) -> UserRecord:
+        clean_sub = (subject or "").strip()
+        clean_email = normalize_email(email)
+        if not clean_sub or not clean_email or not email_verified:
+            raise ValueError("Verified Google email and subject are required.")
+
+        now = int(time.time())
+        with self._lock:
+            with closing(self._connect()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    user_row = conn.execute(
+                        "SELECT id, name, email, is_active, created_at, email_verified_at FROM users WHERE id = ?",
+                        (user_id,),
+                    ).fetchone()
+                    if user_row is None or not bool(user_row["is_active"]):
+                        conn.execute("ROLLBACK")
+                        raise PermissionError("User account not found or inactive.")
+
+                    existing = conn.execute(
+                        "SELECT user_id FROM user_identities WHERE provider = 'google' AND provider_subject = ?",
+                        (clean_sub,),
+                    ).fetchone()
+                    if existing is not None:
+                        if existing["user_id"] != user_id:
+                            conn.execute("ROLLBACK")
+                            raise GoogleIdentityConflictError(
+                                "This Google account is already linked to another CALIO account."
+                            )
+
+                    if normalize_email(user_row["email"]) != clean_email:
+                        conn.execute("ROLLBACK")
+                        raise ValueError("Google account email does not match your CALIO account email.")
+
+                    if existing is not None:
+                        conn.execute("COMMIT")
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO user_identities (
+                                id, user_id, provider, provider_subject, provider_email, created_at
+                            )
+                            VALUES (?, ?, 'google', ?, ?, ?)
+                            """,
+                            (f"ident_{uuid.uuid4().hex[:16]}", user_id, clean_sub, clean_email, now),
+                        )
+                        conn.execute("COMMIT")
+
+                    return UserRecord(
+                        id=user_row["id"],
+                        name=user_row["name"],
+                        email=user_row["email"],
+                        is_active=True,
+                        created_at=int(user_row["created_at"]),
+                        email_verified_at=(
+                            int(user_row["email_verified_at"])
+                            if user_row["email_verified_at"] is not None
+                            else None
+                        ),
+                    )
+                except (GoogleIdentityConflictError, PermissionError, ValueError):
+                    raise
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+    def unlink_google_identity(self, *, user_id: str) -> bool:
+        with self._lock:
+            with closing(self._connect()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    user_row = conn.execute(
+                        "SELECT id, password_hash, is_active FROM users WHERE id = ?",
+                        (user_id,),
+                    ).fetchone()
+                    if user_row is None or not bool(user_row["is_active"]):
+                        conn.execute("ROLLBACK")
+                        raise PermissionError("User account not found or inactive.")
+
+                    if str(user_row["password_hash"] or "").startswith("!google_oauth_only:"):
+                        conn.execute("ROLLBACK")
+                        raise ValueError(
+                            "Cannot unlink Google because no password is set on this account."
+                        )
+
+                    cur = conn.execute(
+                        "DELETE FROM user_identities WHERE user_id = ? AND provider = 'google'",
+                        (user_id,),
+                    )
+                    conn.execute("COMMIT")
+                    return cur.rowcount > 0
+                except (PermissionError, ValueError):
+                    raise
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
 
     def authenticate_user(self, email: str, password: str) -> Optional[UserRecord]:
         clean_email = normalize_email(email)

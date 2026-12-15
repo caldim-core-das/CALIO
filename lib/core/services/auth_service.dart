@@ -54,6 +54,33 @@ class EmailVerificationRequiredException extends AuthException {
   }) : super(statusCode: 403);
 }
 
+class AccountLinkRequiredException extends AuthException {
+  final String emailMasked;
+
+  const AccountLinkRequiredException(
+    super.message, {
+    required this.emailMasked,
+  }) : super(statusCode: 409);
+}
+
+class GoogleAuthOutcome {
+  final AuthUser? user;
+  final VerificationChallenge? verificationChallenge;
+
+  const GoogleAuthOutcome._({
+    this.user,
+    this.verificationChallenge,
+  });
+
+  bool get requiresVerification => verificationChallenge != null;
+
+  factory GoogleAuthOutcome.authenticated(AuthUser user) =>
+      GoogleAuthOutcome._(user: user);
+
+  factory GoogleAuthOutcome.verificationRequired(VerificationChallenge challenge) =>
+      GoogleAuthOutcome._(verificationChallenge: challenge);
+}
+
 class VerificationChallenge {
   final bool verificationRequired;
   final String emailMasked;
@@ -246,6 +273,41 @@ class AuthService extends ChangeNotifier {
     return _applySessionPayload(data);
   }
 
+  Future<GoogleAuthOutcome> signInWithGoogle({
+    required String idToken,
+    String mode = 'auto',
+  }) async {
+    final Map<String, dynamic> data = await _postJson(
+      '/api/v1/auth/google',
+      body: <String, dynamic>{
+        'id_token': idToken.trim(),
+        'mode': mode,
+      },
+    );
+    if (data['verification_required'] == true) {
+      return GoogleAuthOutcome.verificationRequired(
+        VerificationChallenge.fromJson(data),
+      );
+    }
+    final AuthUser user = await _applySessionPayload(data);
+    return GoogleAuthOutcome.authenticated(user);
+  }
+
+  Future<AuthUser> linkGoogleAccount({
+    required String idToken,
+  }) async {
+    final String? access = await getValidAccessToken();
+    if (access == null || access.isEmpty) {
+      throw const AuthException('Please sign in first to link your Google account.');
+    }
+    final Map<String, dynamic> data = await _postJson(
+      '/api/v1/auth/google/link',
+      body: <String, dynamic>{'id_token': idToken.trim()},
+      bearerToken: access,
+    );
+    return AuthUser.fromJson(data);
+  }
+
   /// Returns a valid Bearer access token, automatically rotating the refresh
   /// token when the access token is expired or [forceRefresh] is requested.
   /// Clears the local session and returns `null` if the refresh session is revoked/expired.
@@ -271,6 +333,13 @@ class AuthService extends ChangeNotifier {
     final String? refresh = _refreshToken;
     final String? access = _accessToken;
     await _clearLocalState(notify: true);
+    try {
+      await _tokenVault.deleteToken('gmail:default_user');
+    } on MissingPluginException {
+      // Headless unit test environment
+    } catch (e) {
+      debugPrint('[AuthService] clear Gmail token error (ignored): $e');
+    }
 
     if (refresh == null && access == null) return;
     try {
@@ -444,6 +513,12 @@ class AuthService extends ChangeNotifier {
         final String detail = _extractErrorMessage(decoded, res.statusCode);
         if (res.statusCode == 403 && decoded['verification_required'] == true) {
           throw EmailVerificationRequiredException(
+            detail,
+            emailMasked: decoded['email_masked'] as String? ?? '',
+          );
+        }
+        if (res.statusCode == 409 && decoded['account_link_required'] == true) {
+          throw AccountLinkRequiredException(
             detail,
             emailMasked: decoded['email_masked'] as String? ?? '',
           );

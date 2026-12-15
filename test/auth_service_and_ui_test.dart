@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:online_siribot/core/services/auth_service.dart';
+import 'package:online_siribot/core/services/google_identity_service.dart';
 import 'package:online_siribot/features/auth/presentation/screens/login_screen.dart';
 import 'package:online_siribot/features/auth/presentation/screens/register_screen.dart';
 import 'package:online_siribot/features/integration/oauth/oauth_token_manager.dart';
@@ -425,6 +427,202 @@ void main() {
       await tester.tap(find.byKey(const Key('verify_otp_button')));
       await tester.pumpAndSettle();
       expect(find.text('REGISTERED_HOME'), findsOneWidget);
+      expect(auth.isAuthenticated, isTrue);
+    });
+
+    testWidgets('LoginScreen Continue with Google handles success, cancellation, backend error, and duplicate taps', (WidgetTester tester) async {
+      int backendCalls = 0;
+      final Completer<Map<String, dynamic>> inFlight = Completer<Map<String, dynamic>>();
+
+      final AuthService auth = AuthService(
+        tokenVault: vault,
+        postJsonOverride: (String path, Map<String, dynamic> body, String? _) async {
+          if (path == '/api/v1/auth/google') {
+            backendCalls++;
+            if (body['mode'] != 'login') {
+              throw Exception('Expected mode=login from LoginScreen');
+            }
+            if (body['id_token'] == 'token_not_found') {
+              throw const AuthException(
+                'Your account does not exist. Please create an account first.',
+                statusCode: 404,
+              );
+            }
+            if (body['id_token'] == 'token_conflict') {
+              throw const AccountLinkRequiredException(
+                'An account with this email already exists. Sign in with your password to link Google.',
+                emailMasked: 'a***e@gmail.com',
+              );
+            }
+            if (body['id_token'] == 'token_slow') {
+              return inFlight.future;
+            }
+          }
+          return <String, dynamic>{
+            'access_token': _fakeJwt(sub: 'acct_g1', expiresIn: const Duration(minutes: 15)),
+            'refresh_token': 'refresh_g1',
+            'expires_in': 900,
+            'user': <String, dynamic>{
+              'user_id': 'acct_g1',
+              'name': 'Google User',
+              'email': 'google.user@gmail.com',
+              'role': 'user',
+            },
+          };
+        },
+      );
+
+      // 1. Cancellation
+      final GoogleIdentityService cancelGoogle = GoogleIdentityService(
+        serverClientId: 'test-client-id',
+        signInOverride: () async => throw const GoogleIdentityCancelledException(),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginScreen(
+            authService: auth,
+            googleIdentityService: cancelGoogle,
+            homeBuilder: (_) => const Scaffold(body: Text('GOOGLE_HOME')),
+          ),
+        ),
+      );
+      expect(find.byKey(const Key('login_google_button')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('login_google_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('login_google_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Google sign-in was cancelled.'), findsOneWidget);
+      expect(auth.isAuthenticated, isFalse);
+
+      // 2. Backend conflict error
+      final GoogleIdentityService conflictGoogle = GoogleIdentityService(
+        serverClientId: 'test-client-id',
+        signInOverride: () async => const GoogleIdentityResult(
+          idToken: 'token_conflict',
+          email: 'alice@gmail.com',
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginScreen(
+            authService: auth,
+            googleIdentityService: conflictGoogle,
+            homeBuilder: (_) => const Scaffold(body: Text('GOOGLE_HOME')),
+          ),
+        ),
+      );
+      await tester.ensureVisible(find.byKey(const Key('login_google_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('login_google_button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Sign in with your password to link Google'), findsOneWidget);
+
+      // 3. Loading state + duplicate-tap prevention + navigation on success
+      backendCalls = 0;
+      final GoogleIdentityService slowGoogle = GoogleIdentityService(
+        serverClientId: 'test-client-id',
+        signInOverride: () async => const GoogleIdentityResult(
+          idToken: 'token_slow',
+          email: 'google.user@gmail.com',
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginScreen(
+            authService: auth,
+            googleIdentityService: slowGoogle,
+            homeBuilder: (_) => const Scaffold(body: Text('GOOGLE_HOME')),
+          ),
+        ),
+      );
+      await tester.ensureVisible(find.byKey(const Key('login_google_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('login_google_button')));
+      await tester.pump();
+      // Second tap while loading must be ignored
+      await tester.tap(find.byKey(const Key('login_google_button')));
+      await tester.pump();
+      expect(backendCalls, 1);
+
+      inFlight.complete(<String, dynamic>{
+        'access_token': _fakeJwt(sub: 'acct_g1', expiresIn: const Duration(minutes: 15)),
+        'refresh_token': 'refresh_g1',
+        'expires_in': 900,
+        'user': <String, dynamic>{
+          'user_id': 'acct_g1',
+          'name': 'Google User',
+          'email': 'google.user@gmail.com',
+          'role': 'user',
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('GOOGLE_HOME'), findsOneWidget);
+      expect(auth.isAuthenticated, isTrue);
+    });
+
+    testWidgets('RegisterScreen renders Continue with Google, confirms before creating, and navigates on success', (WidgetTester tester) async {
+      int registerCalls = 0;
+      final AuthService auth = AuthService(
+        tokenVault: vault,
+        postJsonOverride: (String path, Map<String, dynamic> body, String? _) async {
+          if (path == '/api/v1/auth/google') {
+            registerCalls++;
+          }
+          return <String, dynamic>{
+            'access_token': _fakeJwt(sub: 'acct_greg1', expiresIn: const Duration(minutes: 15)),
+            'refresh_token': 'refresh_greg1',
+            'expires_in': 900,
+            'user': <String, dynamic>{
+              'user_id': 'acct_greg1',
+              'name': 'Google Reg',
+              'email': 'greg@gmail.com',
+              'role': 'user',
+            },
+          };
+        },
+      );
+      final GoogleIdentityService okGoogle = GoogleIdentityService(
+        serverClientId: 'test-client-id',
+        signInOverride: () async => const GoogleIdentityResult(
+          idToken: 'token_reg_ok',
+          email: 'greg@gmail.com',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RegisterScreen(
+            authService: auth,
+            googleIdentityService: okGoogle,
+            homeBuilder: (_) => const Scaffold(body: Text('GOOGLE_REG_HOME')),
+          ),
+        ),
+      );
+
+      expect(find.byKey(const Key('register_google_button')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('register_google_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('register_google_button')));
+      await tester.pumpAndSettle();
+
+      // Confirmation dialog appears before calling backend
+      expect(find.text('Create CALIO Account?'), findsOneWidget);
+      expect(find.textContaining('greg@gmail.com'), findsOneWidget);
+      expect(registerCalls, 0);
+
+      // Cancelling does not create account
+      await tester.tap(find.byKey(const Key('google_signup_cancel_button')));
+      await tester.pumpAndSettle();
+      expect(registerCalls, 0);
+      expect(auth.isAuthenticated, isFalse);
+
+      // Confirming creates account and navigates home
+      await tester.tap(find.byKey(const Key('register_google_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('google_signup_confirm_button')));
+      await tester.pumpAndSettle();
+      expect(registerCalls, 1);
+      expect(find.text('GOOGLE_REG_HOME'), findsOneWidget);
       expect(auth.isAuthenticated, isTrue);
     });
   });

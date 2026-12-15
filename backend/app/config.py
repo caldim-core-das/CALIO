@@ -29,6 +29,7 @@ class Settings:
     REQUIRE_AUTH: bool = os.getenv("REQUIRE_AUTH", "false").strip().lower() in ("true", "1", "yes")
     ALLOW_DEVICE_AUTH: bool = os.getenv("ALLOW_DEVICE_AUTH", "false").strip().lower() in ("true", "1", "yes")
     EMAIL_OTP_PEPPER: str = os.getenv("EMAIL_OTP_PEPPER", DEFAULT_DEV_EMAIL_OTP_PEPPER).strip()
+    GOOGLE_OAUTH_CLIENT_ID: str = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 
     # Email / SMTP Delivery Configuration
     CALIO_EMAIL_MODE: str = os.getenv("CALIO_EMAIL_MODE", "dev_file").strip().lower()

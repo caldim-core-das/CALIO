@@ -5,7 +5,6 @@ import '../../../../core/services/background_service_controller.dart';
 import '../../../../core/services/auth_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../auth/presentation/screens/login_screen.dart';
-import '../../../email/presentation/screens/connected_accounts_screen.dart';
 import 'conversation_history_screen.dart';
 import 'startup_splash_screen.dart';
 import '../../../performance/data/services/screen_accessibility_service.dart';
@@ -480,15 +479,6 @@ class _ListeningScreenState extends State<ListeningScreen>
                       ),
                     );
                     await _controller.resumeWakeWordMonitoring();
-                  } else if (value == 'accounts') {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (BuildContext context) =>
-                            ConnectedAccountsScreen(
-                              emailManager: _controller.emailManager,
-                            ),
-                      ),
-                    );
                   } else if (value == 'toggle_background') {
                     final bool next = !_bgController.isEnabled;
                     await _bgController.toggleBackgroundListening(next);
@@ -593,10 +583,6 @@ class _ListeningScreenState extends State<ListeningScreen>
                   const PopupMenuItem<String>(
                     value: 'wake_word',
                     child: Text('Wake Word'),
-                  ),
-                  const PopupMenuItem<String>(
-                    value: 'accounts',
-                    child: Text('Connected Accounts'),
                   ),
                   PopupMenuItem<String>(
                     value: 'toggle_background',

@@ -450,3 +450,278 @@ def test_validate_startup_security_production_otp_and_smtp(monkeypatch):
     # Passes when all production requirements are met
     monkeypatch.setattr(s, "CALIO_EMAIL_MODE", "smtp")
     s.validate_startup_security()
+
+
+def test_google_auth_registration_login_and_token_validation(isolated_auth_env, monkeypatch):
+    from app.config import settings as app_settings
+
+    client, store, _, users_db, _, _ = isolated_auth_env
+
+    # Missing GOOGLE_OAUTH_CLIENT_ID -> 503
+    monkeypatch.setattr(app_settings, "GOOGLE_OAUTH_CLIENT_ID", "")
+    unconfigured = client.post(
+        "/api/v1/auth/google",
+        json={"id_token": "dummy_google_id_token_value"},
+    )
+    assert unconfigured.status_code == 503
+
+    monkeypatch.setattr(app_settings, "GOOGLE_OAUTH_CLIENT_ID", "test-web-client.apps.googleusercontent.com")
+
+    def mock_claims(claims_or_exc):
+        def _verifier(token, req, aud):
+            if isinstance(claims_or_exc, Exception):
+                raise claims_or_exc
+            return claims_or_exc
+
+        monkeypatch.setattr(auth_router_module.google_id_token, "verify_oauth2_token", _verifier)
+
+    # Wrong audience -> 401
+    mock_claims({
+        "aud": "wrong-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "sub": "gsub_bad_aud",
+        "email": "bad_aud@gmail.com",
+        "email_verified": True,
+    })
+    assert client.post("/api/v1/auth/google", json={"id_token": "token_wrong_aud_12345"}).status_code == 401
+
+    # Invalid signature / expired token -> 401
+    mock_claims(ValueError("Token expired or invalid signature"))
+    assert client.post("/api/v1/auth/google", json={"id_token": "token_expired_sig_1234"}).status_code == 401
+
+    # Wrong issuer -> 401
+    mock_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "https://evil.example.com",
+        "sub": "gsub_bad_iss",
+        "email": "bad_iss@gmail.com",
+        "email_verified": True,
+    })
+    assert client.post("/api/v1/auth/google", json={"id_token": "token_wrong_iss_12345"}).status_code == 401
+
+    # Missing subject -> 401
+    mock_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "sub": "",
+        "email": "nosub@gmail.com",
+        "email_verified": True,
+    })
+    assert client.post("/api/v1/auth/google", json={"id_token": "token_missing_sub_1234"}).status_code == 401
+
+    # Unverified email -> 401
+    mock_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "sub": "gsub_unverified",
+        "email": "unverified@gmail.com",
+        "email_verified": False,
+    })
+    assert client.post("/api/v1/auth/google", json={"id_token": "token_unverified_12345"}).status_code == 401
+
+    # Unregistered user clicking Continue with Google on Sign In (mode="login") -> 404
+    mock_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "sub": "gsub_alice_001",
+        "email": "Alice.Google@gmail.com",
+        "name": "Alice Google",
+        "email_verified": True,
+    })
+    not_registered = client.post(
+        "/api/v1/auth/google",
+        json={"id_token": "valid_google_token_alice", "mode": "login"},
+    )
+    assert not_registered.status_code == 404
+    assert "does not exist" in not_registered.json()["detail"].lower()
+    assert store.get_user_by_email("alice.google@gmail.com") is None
+
+    # Valid new @gmail.com user via Sign Up (mode="register") -> 200 + tokens + user_identities + no password login
+    reg = client.post(
+        "/api/v1/auth/google",
+        json={"id_token": "valid_google_token_alice", "mode": "register"},
+    )
+    assert reg.status_code == 200
+    reg_json = reg.json()
+    assert reg_json["access_token"]
+    assert reg_json["refresh_token"]
+    assert reg_json["user"]["email"] == "alice.google@gmail.com"
+    assert store.authenticate_user("alice.google@gmail.com", "!google_oauth_only") is None
+
+    # Existing linked Google account login (mode="login") -> 200 same user_id
+    login2 = client.post(
+        "/api/v1/auth/google",
+        json={"id_token": "valid_google_token_alice", "mode": "login"},
+    )
+    assert login2.status_code == 200
+    assert login2.json()["user"]["user_id"] == reg_json["user"]["user_id"]
+
+    # Refresh rotation and logout revocation work for Google sessions
+    ref = client.post("/api/v1/auth/refresh", json={"refresh_token": login2.json()["refresh_token"]})
+    assert ref.status_code == 200
+    ref2 = ref.json()
+    out = client.post(
+        "/api/v1/auth/logout",
+        json={"refresh_token": ref2["refresh_token"]},
+        headers={"Authorization": f"Bearer {ref2['access_token']}"},
+    )
+    assert out.status_code == 200
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {ref2['access_token']}"}).status_code == 401
+
+    # Workspace hd domain auto-verified
+    mock_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "accounts.google.com",
+        "sub": "gsub_ws_001",
+        "email": "emp@caldim.example.com",
+        "name": "Workspace User",
+        "hd": "caldim.example.com",
+        "email_verified": True,
+    })
+    ws = client.post("/api/v1/auth/google", json={"id_token": "valid_workspace_token_123"})
+    assert ws.status_code == 200
+    assert ws.json()["access_token"]
+
+
+def test_google_auth_linking_and_non_gmail_otp(isolated_auth_env, monkeypatch):
+    from app.config import settings as app_settings
+
+    client, _, _, _, dev_mail_dir, _ = isolated_auth_env
+    monkeypatch.setattr(app_settings, "GOOGLE_OAUTH_CLIENT_ID", "test-web-client.apps.googleusercontent.com")
+
+    def set_claims(claims):
+        monkeypatch.setattr(
+            auth_router_module.google_id_token,
+            "verify_oauth2_token",
+            lambda token, req, aud: claims,
+        )
+
+    # 1. Existing verified password account with same Gmail -> seamlessly links and signs in (200)
+    pw_session = _register_and_verify(
+        client,
+        dev_mail_dir,
+        name="Existing User",
+        email="existing@gmail.com",
+        password="Password1234",
+    )
+    set_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "sub": "gsub_existing_001",
+        "email": "existing@gmail.com",
+        "name": "Existing User",
+        "email_verified": True,
+    })
+    google_login = client.post("/api/v1/auth/google", json={"id_token": "valid_token_existing_123"})
+    assert google_login.status_code == 200
+    assert google_login.json()["access_token"]
+    assert google_login.json()["user"]["user_id"] == pw_session["user"]["user_id"]
+
+    # Another user cannot link the same Google subject -> 409
+    other_session = _register_and_verify(
+        client,
+        dev_mail_dir,
+        name="Other User",
+        email="other@gmail.com",
+        password="Password1234",
+    )
+    steal = client.post(
+        "/api/v1/auth/google/link",
+        json={"id_token": "valid_token_existing_123"},
+        headers={"Authorization": f"Bearer {other_session['access_token']}"},
+    )
+    assert steal.status_code == 409
+
+    # 2. Non-Gmail third-party address without hd requires email OTP
+    set_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "sub": "gsub_yahoo_001",
+        "email": "thirdparty@yahoo.com",
+        "name": "Third Party",
+        "email_verified": True,
+    })
+    non_gmail = client.post("/api/v1/auth/google", json={"id_token": "valid_token_yahoo_12345"})
+    assert non_gmail.status_code == 200
+    ng_json = non_gmail.json()
+    assert ng_json["verification_required"] is True
+    assert "access_token" not in ng_json
+    otp = _extract_latest_otp(dev_mail_dir)
+    verified = client.post("/api/v1/auth/verify-email", json={"email": "thirdparty@yahoo.com", "otp": otp})
+    assert verified.status_code == 200
+    assert verified.json()["access_token"]
+
+
+def test_google_unlink_and_deactivated_user(isolated_auth_env, monkeypatch):
+    from app.config import settings as app_settings
+
+    client, store, _, users_db, dev_mail_dir, _ = isolated_auth_env
+    monkeypatch.setattr(app_settings, "GOOGLE_OAUTH_CLIENT_ID", "test-web-client.apps.googleusercontent.com")
+
+    def set_claims(claims):
+        monkeypatch.setattr(
+            auth_router_module.google_id_token,
+            "verify_oauth2_token",
+            lambda token, req, aud: claims,
+        )
+
+    # 1. Google-only account cannot unlink Google (prevents lockout)
+    set_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "sub": "gsub_only_001",
+        "email": "onlygoogle@gmail.com",
+        "name": "Only Google",
+        "email_verified": True,
+    })
+    g_only = client.post(
+        "/api/v1/auth/google",
+        json={"id_token": "valid_token_onlygoogle_123", "mode": "register"},
+    ).json()
+    blocked_unlink = client.post(
+        "/api/v1/auth/google/unlink",
+        headers={"Authorization": f"Bearer {g_only['access_token']}"},
+    )
+    assert blocked_unlink.status_code == 400
+
+    # Deactivated Google account is rejected with 403
+    conn = sqlite3.connect(str(users_db))
+    conn.execute("UPDATE users SET is_active = 0 WHERE id = ?", (g_only["user"]["user_id"],))
+    conn.commit()
+    conn.close()
+    deact = client.post(
+        "/api/v1/auth/google",
+        json={"id_token": "valid_token_onlygoogle_123", "mode": "login"},
+    )
+    assert deact.status_code == 403
+
+    # 2. Password + linked Google account CAN unlink Google cleanly
+    pw_session = _register_and_verify(
+        client,
+        dev_mail_dir,
+        name="Both Methods",
+        email="both@gmail.com",
+        password="Password1234",
+    )
+    set_claims({
+        "aud": "test-web-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "sub": "gsub_both_001",
+        "email": "both@gmail.com",
+        "name": "Both Methods",
+        "email_verified": True,
+    })
+    assert client.post("/api/v1/auth/google", json={"id_token": "valid_token_both_12345", "mode": "login"}).status_code == 200
+    unlinked = client.post(
+        "/api/v1/auth/google/unlink",
+        headers={"Authorization": f"Bearer {pw_session['access_token']}"},
+    )
+    assert unlinked.status_code == 200
+    assert unlinked.json()["unlinked"] is True
+
+    # Password login still works after unlinking Google
+    pw_again = client.post(
+        "/api/v1/auth/login",
+        json={"email": "both@gmail.com", "password": "Password1234"},
+    )
+    assert pw_again.status_code == 200

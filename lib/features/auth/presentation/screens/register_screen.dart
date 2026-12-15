@@ -1,16 +1,21 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/services/auth_service.dart';
+import '../../../../core/services/google_identity_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../listening/presentation/screens/listening_screen.dart';
+import '../widgets/google_continue_button.dart';
 import 'email_verification_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   final AuthService? authService;
+  final GoogleIdentityService? googleIdentityService;
   final WidgetBuilder? homeBuilder;
 
   const RegisterScreen({
     super.key,
     this.authService,
+    this.googleIdentityService,
     this.homeBuilder,
   });
 
@@ -28,9 +33,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _obscurePassword = true;
   bool _obscureConfirm = true;
   bool _isSubmitting = false;
+  bool _isGoogleSubmitting = false;
   String? _errorMessage;
 
   AuthService get _auth => widget.authService ?? AuthService.instance;
+  GoogleIdentityService get _google =>
+      widget.googleIdentityService ?? GoogleIdentityService.instance;
 
   @override
   void dispose() {
@@ -42,7 +50,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Future<void> _submit() async {
-    if (_isSubmitting) return;
+    if (_isSubmitting || _isGoogleSubmitting) return;
     setState(() => _errorMessage = null);
 
     if (!(_formKey.currentState?.validate() ?? false)) return;
@@ -76,6 +84,89 @@ class _RegisterScreenState extends State<RegisterScreen> {
     } finally {
       if (mounted) {
         setState(() => _isSubmitting = false);
+      }
+    }
+  }
+
+  Future<void> _submitGoogle() async {
+    if (_isSubmitting || _isGoogleSubmitting) return;
+    setState(() {
+      _errorMessage = null;
+      _isGoogleSubmitting = true;
+    });
+    try {
+      final GoogleIdentityResult identity =
+          await _google.authenticateForIdToken();
+      if (!mounted) return;
+      setState(() => _isGoogleSubmitting = false);
+      final bool? confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (BuildContext ctx) => AlertDialog(
+          title: const Text('Create CALIO Account?'),
+          content: Text(
+            'Do you want to create a CALIO account using ${identity.email}?',
+          ),
+          actions: [
+            TextButton(
+              key: const Key('google_signup_cancel_button'),
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('google_signup_confirm_button'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Create Account'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) {
+        return;
+      }
+      setState(() => _isGoogleSubmitting = true);
+      final GoogleAuthOutcome outcome = await _auth.signInWithGoogle(
+        idToken: identity.idToken,
+        mode: 'register',
+      );
+      if (!mounted) return;
+      if (outcome.requiresVerification) {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => EmailVerificationScreen(
+              email: identity.email,
+              emailMasked: outcome.verificationChallenge?.emailMasked,
+              initialCooldownSeconds:
+                  outcome.verificationChallenge?.cooldownSeconds ?? 60,
+              authService: _auth,
+              homeBuilder: widget.homeBuilder,
+            ),
+          ),
+        );
+        return;
+      }
+      await _google.autoConnectGmail();
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute<void>(
+          builder: widget.homeBuilder ?? (_) => const ListeningScreen(),
+        ),
+        (Route<dynamic> route) => false,
+      );
+    } on GoogleIdentityCancelledException catch (e) {
+      if (!mounted) return;
+      setState(() => _errorMessage = e.message);
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _errorMessage = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _errorMessage = 'Unable to sign up with Google. Please try again.',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isGoogleSubmitting = false);
       }
     }
   }
@@ -258,6 +349,31 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                   child: CircularProgressIndicator(strokeWidth: 2),
                                 )
                               : const Text('Create Account'),
+                        ),
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            const Expanded(child: Divider()),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              child: Text(
+                                'or',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            const Expanded(child: Divider()),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        GoogleContinueButton(
+                          key: const Key('register_google_button'),
+                          label: 'Sign up with Google',
+                          isLoading: _isGoogleSubmitting,
+                          onPressed: (_isSubmitting || _isGoogleSubmitting)
+                              ? null
+                              : _submitGoogle,
                         ),
                         const SizedBox(height: 12),
                         TextButton(

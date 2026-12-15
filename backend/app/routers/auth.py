@@ -1,8 +1,11 @@
+import asyncio
 import logging
 import uuid
-from typing import Optional
+from typing import Literal, Optional
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 from pydantic import BaseModel, EmailStr, Field
 
 from ..auth import (
@@ -21,7 +24,10 @@ from ..services.user_auth_store import (
     DEFAULT_REFRESH_TTL_SECONDS,
     OTP_RESEND_COOLDOWN_SECONDS,
     OTP_TTL_SECONDS,
+    AccountLinkRequiredError,
+    AccountNotFoundError,
     DuplicateEmailError,
+    GoogleIdentityConflictError,
     OtpExpiredError,
     OtpInvalidError,
     OtpMaxAttemptsError,
@@ -67,6 +73,55 @@ class RefreshRequest(BaseModel):
 
 class LogoutRequest(BaseModel):
     refresh_token: Optional[str] = Field(default=None, max_length=512)
+
+
+class GoogleAuthRequest(BaseModel):
+    id_token: str = Field(..., min_length=16, max_length=8192)
+    mode: Literal["login", "register", "auto"] = "auto"
+
+
+def _verify_google_id_token(raw_id_token: str) -> dict:
+    audience = settings.GOOGLE_OAUTH_CLIENT_ID.strip()
+    if not audience:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google authentication is not configured on the server.",
+        )
+
+    try:
+        claims = google_id_token.verify_oauth2_token(
+            raw_id_token.strip(),
+            google_requests.Request(),
+            audience,
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Google ID token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if claims.get("aud") != audience:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google ID token audience mismatch.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if claims.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google ID token issuer.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not claims.get("sub") or not claims.get("email") or claims.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account must have a verified email address.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return claims
 
 
 class UserProfileResponse(BaseModel):
@@ -479,6 +534,189 @@ async def get_authenticated_me(
         email=user.email,
         role="user",
     )
+
+
+@router.post("/google")
+async def authenticate_with_google(payload: GoogleAuthRequest, request: Request):
+    """Authenticates or registers a CALIO user using a verified Google ID token."""
+    client_ip = request.client.host if request.client else "unknown"
+    user_auth_rate_limiter.check(f"google:ip:{client_ip}")
+
+    claims = await asyncio.to_thread(_verify_google_id_token, payload.id_token)
+    subject = str(claims["sub"])
+    email = str(claims["email"])
+    name = str(claims.get("name") or "")
+    hosted_domain = claims.get("hd")
+
+    try:
+        outcome = user_auth_store.authenticate_with_google(
+            subject=subject,
+            email=email,
+            name=name,
+            email_verified=bool(claims.get("email_verified")),
+            hosted_domain=str(hosted_domain) if hosted_domain else None,
+            allow_create=(payload.mode != "login"),
+        )
+    except AccountNotFoundError as exc:
+        analytics_store.record_audit_log(
+            action="user.google_login_not_found",
+            target_entity=_mask_email(email),
+            source_ip=client_ip,
+            summary="Google sign-in rejected: account does not exist",
+            success=False,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        )
+    except AccountLinkRequiredError as exc:
+        analytics_store.record_audit_log(
+            action="user.google_auth_link_required",
+            target_entity=_mask_email(email),
+            source_ip=client_ip,
+            summary="Google sign-in blocked pending authenticated account linking",
+            success=False,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": str(exc),
+                "account_link_required": True,
+                "email_masked": _mask_email(email),
+            },
+        )
+    except PermissionError:
+        analytics_store.record_audit_log(
+            action="user.google_auth_deactivated",
+            target_entity=_mask_email(email),
+            source_ip=client_ip,
+            summary="Google sign-in rejected: account deactivated",
+            success=False,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This CALIO account has been deactivated.",
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        )
+
+    if outcome.needs_otp:
+        _, otp_code = user_auth_store.issue_email_otp(outcome.user.id, enforce_cooldown=False)
+        try:
+            await email_service.send_verification_otp(
+                to_email=outcome.user.email,
+                recipient_name=outcome.user.name,
+                otp_code=otp_code,
+                expires_minutes=OTP_TTL_SECONDS // 60,
+            )
+        except EmailDeliveryError:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to send verification email right now. Please try resending in a moment.",
+            )
+        analytics_store.record_audit_log(
+            action="user.email_verification_sent",
+            target_entity=outcome.user.id,
+            source_ip=client_ip,
+            summary="Dispatched OTP for non-Gmail Google sign-in",
+            success=True,
+        )
+        return VerificationChallengeResponse(
+            verification_required=True,
+            email_masked=_mask_email(outcome.user.email),
+            expires_in=OTP_TTL_SECONDS,
+            cooldown_seconds=OTP_RESEND_COOLDOWN_SECONDS,
+            message="Please verify your email address with the 6-digit code sent to your inbox.",
+        )
+
+    session_id, refresh_token, _ = user_auth_store.create_session(user_id=outcome.user.id)
+    analytics_store.record_audit_log(
+        action="user.google_register" if outcome.is_new_user else "user.google_login",
+        target_entity=outcome.user.id,
+        source_ip=client_ip,
+        summary="Authenticated via Google ID token",
+        success=True,
+    )
+    logger.info("[Auth] Google auth succeeded for user %s (new=%s)", outcome.user.id, outcome.is_new_user)
+    return _build_auth_session_response(outcome.user, session_id, refresh_token)
+
+
+@router.post("/google/link", response_model=UserProfileResponse)
+async def link_google_to_current_user(
+    payload: GoogleAuthRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Links a verified Google identity to the currently authenticated CALIO account."""
+    if current_user.role != "user":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account login is required.",
+        )
+
+    client_ip = request.client.host if request.client else "unknown"
+    claims = await asyncio.to_thread(_verify_google_id_token, payload.id_token)
+    try:
+        user = user_auth_store.link_google_identity(
+            user_id=current_user.user_id,
+            subject=str(claims["sub"]),
+            email=str(claims["email"]),
+            email_verified=bool(claims.get("email_verified")),
+        )
+    except GoogleIdentityConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    analytics_store.record_audit_log(
+        action="user.google_linked",
+        target_entity=user.id,
+        source_ip=client_ip,
+        summary="Linked Google identity to existing CALIO account",
+        success=True,
+    )
+    return UserProfileResponse(
+        user_id=user.id,
+        name=user.name,
+        email=user.email,
+        role="user",
+    )
+
+
+@router.post("/google/unlink")
+async def unlink_google_from_current_user(
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Unlinks Google from the current user only when a password login method remains."""
+    if current_user.role != "user":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account login is required.",
+        )
+
+    client_ip = request.client.host if request.client else "unknown"
+    user_auth_rate_limiter.check(f"google:unlink:{current_user.user_id}")
+    try:
+        unlinked = user_auth_store.unlink_google_identity(user_id=current_user.user_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    analytics_store.record_audit_log(
+        action="user.google_unlinked",
+        target_entity=current_user.user_id,
+        source_ip=client_ip,
+        summary="Unlinked Google identity from CALIO account",
+        success=True,
+    )
+    return {"status": "unlinked", "unlinked": unlinked}
 
 
 @router.post("/device", response_model=DeviceTokenResponse)
