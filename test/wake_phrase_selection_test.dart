@@ -182,10 +182,10 @@ void main() {
       expect(BpeTokenizer.validatePhrase('Hi!'), isNotNull);
     });
 
-    test('WakePhraseStorage default is Jarvis', () async {
+    test('WakePhraseStorage default is Alexa', () async {
       final storage = WakePhraseStorage.instance;
       final config = await storage.loadConfig();
-      expect(config.phrase, equals('Jarvis'));
+      expect(config.phrase, equals('Alexa'));
     });
 
     test('Selecting and saving a phrase updates active keyword configuration in storage', () async {

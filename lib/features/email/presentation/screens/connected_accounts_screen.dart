@@ -68,7 +68,7 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
             _connectionState = AuthConnectionState.temporarilyUnavailable;
             _connectedEmail = existingEmail;
           }
-          _errorMessage = 'Failed to check connection: $e';
+          _errorMessage = 'Unable to check account connection right now. Please try again.';
           _isLoading = false;
         });
       }
@@ -109,12 +109,16 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
       }
     } catch (e) {
       if (mounted) {
-        String err = e.toString();
-        if (err.contains('serverClientId') || err.contains('clientConfigurationError')) {
+        final String raw = e.toString();
+        final String lower = raw.toLowerCase();
+        String err;
+        if (raw.contains('serverClientId') || raw.contains('clientConfigurationError')) {
           _showWebClientIdGuideDialog();
-          err = 'Web OAuth Client ID required for Android Credential Manager (project siribot-515907).';
+          err = 'Google sign-in is not configured for this build.';
+        } else if (lower.contains('canceled') || lower.contains('cancelled')) {
+          err = 'Google sign-in was cancelled.';
         } else {
-          err = 'Connection failed: $e';
+          err = 'Unable to connect your Google account right now. Please try again.';
         }
         setState(() {
           _errorMessage = err;

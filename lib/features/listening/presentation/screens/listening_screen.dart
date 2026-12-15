@@ -542,6 +542,9 @@ class _ListeningScreenState extends State<ListeningScreen>
                       );
                     }
                   } else if (value == 'logout') {
+                    if (_bgController.isEnabled) {
+                      await _bgController.toggleBackgroundListening(false);
+                    }
                     await AuthService.instance.logout();
                     if (context.mounted) {
                       Navigator.of(context).pushAndRemoveUntil(
@@ -682,15 +685,6 @@ class _ListeningScreenState extends State<ListeningScreen>
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                  const PopupMenuDivider(),
-                  PopupMenuItem<String>(
-                    value: 'toggle_gemini_live',
-                    child: Text(
-                      _controller.useGeminiLive
-                          ? 'Voice Engine: CALIO Live (On)'
-                          : 'Voice Engine: CALIO Live (Off)',
                     ),
                   ),
                   const PopupMenuDivider(),

@@ -371,6 +371,8 @@ class CaldimPoweredByBadge extends StatelessWidget {
       height: logoHeight,
       fit: BoxFit.contain,
       alignment: Alignment.center,
+      color: isDark ? Colors.white.withValues(alpha: 0.88) : null,
+      colorBlendMode: isDark ? BlendMode.srcIn : null,
       errorBuilder: (_, __, ___) => Text(
         'CALDIM',
         textAlign: TextAlign.center,
@@ -399,20 +401,7 @@ class CaldimPoweredByBadge extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 6),
-          if (isDark)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.92),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.25),
-                ),
-              ),
-              child: logoImage,
-            )
-          else
-            logoImage,
+          logoImage,
         ],
       ),
     );

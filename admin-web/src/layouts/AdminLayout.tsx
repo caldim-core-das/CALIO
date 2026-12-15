@@ -104,7 +104,7 @@ export const AdminLayout: React.FC<{
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-sm desktop-collapse-btn"
               onClick={() => setCollapsed(!collapsed)}
               aria-label="Collapse Sidebar"
             >

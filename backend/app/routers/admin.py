@@ -1380,10 +1380,14 @@ async def search_providers(
 @router.get("/system/health")
 async def system_health(session: AdminSessionRecord = Depends(require_admin())):
     cert_path = Path("/etc/letsencrypt/live/144.24.6.169/fullchain.pem")
+    try:
+        tls_cert_present = cert_path.exists()
+    except OSError:
+        tls_cert_present = False
     return {
         "fastapi": "ok",
         "environment": settings.ENV,
-        "tls_cert_present": cert_path.exists(),
+        "tls_cert_present": tls_cert_present,
         "providers": {
             "gemini": settings.is_gemini_configured(),
             "groq": settings.is_groq_configured(),

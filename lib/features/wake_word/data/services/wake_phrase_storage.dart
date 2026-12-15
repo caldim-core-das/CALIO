@@ -20,7 +20,7 @@ class PreferencesWakePhraseStorage implements WakePhraseStorage {
   static const String prefsKey = 'active_wake_phrase_config';
 
   final MethodChannel _channel;
-  WakePhraseConfig _cachedConfig = WakePhraseConfig.jarvis;
+  WakePhraseConfig _cachedConfig = WakePhraseConfig.alexa;
   bool _isLoaded = false;
 
   PreferencesWakePhraseStorage({MethodChannel? channel})
@@ -53,7 +53,7 @@ class PreferencesWakePhraseStorage implements WakePhraseStorage {
       debugPrint('[WakePhraseStorage NOTICE] Using default wake phrase: $e');
     }
 
-    _cachedConfig = WakePhraseConfig.jarvis;
+    _cachedConfig = WakePhraseConfig.alexa;
     _isLoaded = true;
     return _cachedConfig;
   }
@@ -81,6 +81,6 @@ class PreferencesWakePhraseStorage implements WakePhraseStorage {
 
   @override
   Future<void> resetToDefault() async {
-    await saveConfig(WakePhraseConfig.jarvis);
+    await saveConfig(WakePhraseConfig.alexa);
   }
 }

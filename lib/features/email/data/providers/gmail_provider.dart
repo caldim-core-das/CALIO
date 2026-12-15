@@ -102,9 +102,24 @@ class GmailProvider implements EmailProviderInterface {
         errorCode: 'MISSING_CREDENTIALS',
       );
     } catch (e) {
+      final String lower = e.toString().toLowerCase();
+      if (lower.contains('canceled') || lower.contains('cancelled')) {
+        return EmailOperationResult.failure(
+          operation: 'connect_account',
+          message: 'Google sign-in was cancelled.',
+          errorCode: 'SIGN_IN_CANCELLED',
+        );
+      }
+      if (lower.contains('network') || lower.contains('socket') || lower.contains('timeout')) {
+        return EmailOperationResult.failure(
+          operation: 'connect_account',
+          message: 'Unable to connect right now. Please check your internet connection and try again.',
+          errorCode: 'NETWORK_ERROR',
+        );
+      }
       return EmailOperationResult.failure(
         operation: 'connect_account',
-        message: 'Failed to connect Gmail account: $e',
+        message: 'Unable to connect your Google account right now. Please try again.',
         errorCode: 'AUTH_FAILED',
       );
     }
